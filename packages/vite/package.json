@@ -1,6 +1,6 @@
 {
   "name": "anywidget-bundle",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Build manifest-backed anywidget module graphs with Vite.",
   "keywords": [
     "anywidget",
