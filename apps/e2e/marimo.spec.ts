@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+const APP = "http://127.0.0.1:27356";
+
 type Traffic = { bytes: number; requests: string[] };
 
 type Report = { first: Traffic; others: Traffic; second_build: Traffic; states: string[] };
@@ -12,7 +14,7 @@ async function openApp(page: Page, views: number) {
       received += payload.length;
     }),
   );
-  await page.goto(`http://127.0.0.1:27356/?views=${views}`);
+  await page.goto(`${APP}/?views=${views}`);
   await expect(page.locator(".bundle-fixture")).toHaveCount(views + 1);
 
   return () => received;
@@ -62,8 +64,11 @@ test("8 marimo views transfer the modules of one", async ({ browser }, info) => 
 test("marimo models share one graph across a cell that runs again", async ({ page }) => {
   const errors: Error[] = [];
   page.on("pageerror", (error) => errors.push(error));
-  await openApp(page, 3);
+  await page.goto(`${APP}/?views=3&staged`);
+  await expect(fixture(page, "first-0")).toBeVisible();
   const shared = await token(page, "first-0");
+  await page.getByRole("button", { name: "Open others" }).click();
+  await expect(page.locator(".bundle-fixture")).toHaveCount(4);
   expect(await token(page, "other-1")).toBe(shared);
   expect(await token(page, "second-build")).not.toBe(shared);
 

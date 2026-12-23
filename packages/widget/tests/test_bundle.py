@@ -423,6 +423,54 @@ def test_a_rebuild_names_both_bundles_to_widgets_created_before_it(
         assert buffers == []
 
 
+@pytest.mark.parametrize("manifest", [None, "{"])
+def test_an_unfinished_rebuild_is_named_to_widgets_created_before_it(
+    tmp_path: pathlib.Path,
+    manifest: str | None,
+) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(static_dir)
+    widget = _widget_class_for_static_dir(static_dir)()
+    (static_dir / "chunks" / "app.js").unlink()
+    if manifest is None:
+        (static_dir / "anywidget.json").unlink()
+    else:
+        (static_dir / "anywidget.json").write_text(manifest, encoding="utf-8")
+
+    response, _ = _request(widget)
+
+    assert response["error"] == {
+        "code": "bundle_replaced",
+        "message": (
+            "This widget was created from bundle aaaaaaaaaaaa, and its files are gone or being "
+            "rebuilt. Create the widget again after the build completes."
+        ),
+    }
+
+
+def test_a_widget_embeds_the_entry_that_matched_its_manifest(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(static_dir)
+    widget_class = _widget_class_for_static_dir(static_dir)
+    entry = (static_dir / "index.js").resolve()
+    original = entry.read_text(encoding="utf-8")
+    read_text = pathlib.Path.read_text
+
+    def read_then_rebuild(path: pathlib.Path, *args: Any, **kwargs: Any) -> str:
+        text = read_text(path, *args, **kwargs)
+        if path == entry:
+            _write_bundle(static_dir, bundle_id="b" * 64)
+        return text
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_then_rebuild)
+    widget = widget_class()
+    # anywidget stores inline source as given.
+    assert str(widget._esm) == original
+
+
 def test_a_widget_created_after_a_rebuild_uses_the_new_build(tmp_path: pathlib.Path) -> None:
     static_dir = tmp_path / "static"
     _write_bundle(static_dir)

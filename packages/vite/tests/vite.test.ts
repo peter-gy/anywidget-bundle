@@ -183,6 +183,35 @@ describe("anywidgetBundle", () => {
     },
   );
 
+  test.each(["chunks/app.js", "index.js"])(
+    "rejects a plugin that edits %s after the manifest describes it",
+    async (path) => {
+      const fixture = await createFixture({ "app.ts": `export default { render() {} };` });
+
+      await expect(
+        build({
+          configFile: false,
+          logLevel: "silent",
+          plugins: [
+            anywidgetBundle({ app: fixture.app, outDir: fixture.outDir }),
+            {
+              name: "late-banner",
+              generateBundle: {
+                order: "post",
+                handler(_options, bundle) {
+                  const chunk = bundle[path];
+
+                  if (chunk?.type === "chunk") chunk.code = `/* late */ ${chunk.code}`;
+                },
+              },
+            },
+          ],
+          root: fixture.root,
+        }),
+      ).rejects.toThrow(`Bundle module ${path} changed after anywidget.json was generated`);
+    },
+  );
+
   test("records a CSS-free bundle explicitly", async () => {
     const fixture = await createFixture({
       "app.ts": `export default { render() {} };`,

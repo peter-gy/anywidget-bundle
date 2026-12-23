@@ -70,13 +70,13 @@ Signals an invalid manifest or generated artifact tree. `Bundle.validate()`, `Bu
 
 Signals that a requested JavaScript module could not be served. The `code` attribute has one of these values:
 
-| Code              | Condition                                                                        |
-| ----------------- | -------------------------------------------------------------------------------- |
-| `invalid_path`    | The value is unsafe, absent from the manifest, or resolves outside `static_dir`. |
-| `not_found`       | The allowlisted module file is missing.                                          |
-| `read_failed`     | The module cannot be read as UTF-8 text.                                         |
-| `digest_mismatch` | The module file differs from the source that the manifest describes.             |
-| `bundle_replaced` | The files in `static_dir` belong to another build than the widget.               |
+| Code              | Condition                                                                                |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| `invalid_path`    | The value is unsafe, absent from the manifest, or resolves outside `static_dir`.         |
+| `not_found`       | The allowlisted module file is missing.                                                  |
+| `read_failed`     | The module cannot be read as UTF-8 text.                                                 |
+| `digest_mismatch` | The module file differs from the source that the manifest describes.                     |
+| `bundle_replaced` | The files in `static_dir` belong to another build than the widget, or are being rebuilt. |
 
 ## `BundledWidget`
 
@@ -94,7 +94,7 @@ Set the class-level `bundle` attribute to the widget's generated frontend direct
 
 The widget handles version 2 `anywidget-bundle:request` custom messages. Valid requests name an allowlisted module and receive its UTF-8 source in one binary buffer. A request whose path is `null` receives an empty response that shows the kernel is answering. Invalid request shapes and protocol versions receive structured errors.
 
-A widget serves the build it was created from. After a rebuild under a running kernel, module requests from existing widgets fail with `bundle_replaced`, which names both builds. Create the widget again to use the new build. Other custom-message envelopes remain available to the bundle app.
+A widget serves the build it was created from. After a rebuild under a running kernel, module requests from existing widgets fail with `bundle_replaced`. The message names both builds, or states that the new build is still incomplete. Create the widget again to use the new build. Other custom-message envelopes remain available to the bundle app.
 
 Set `include_bundle_css = False` on the widget class when the application owns stylesheet loading.
 

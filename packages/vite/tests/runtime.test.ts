@@ -160,17 +160,62 @@ describe("anywidget bundle runtime", () => {
     expect(first.listenerCount).toBe(0);
   });
 
-  test("starts over for a model that attaches as the last loading model leaves", async () => {
+  test("resumes a load that lost every model when the next one attaches", async () => {
+    vi.useFakeTimers();
     const first = respondingModel(LAZY, { respond: false });
     const second = respondingModel(LAZY);
     const controller = trackedController();
     const abandoned = loadApp(first.model, controller.signal);
     controller.abort();
-    const loaded = loadApp(second.model);
-
     await expect(abandoned).rejects.toMatchObject({ name: "AbortError" });
-    expect(await rendered(await loaded, second.model)).toBe("true");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const app = await settled(loadApp(second.model));
+
+    expect(await settled(rendered(app, second.model))).toBe("true");
     expect(second.listenerCount).toBe(1);
+  });
+
+  test("keeps an import promise stored by the app alive across models", async () => {
+    const modules = new Map([
+      [
+        APP,
+        `let lazy;
+        export default {
+          async render({ el }) { el.textContent = (await (lazy ??= import("./lazy.js"))).value; }
+        };`,
+      ],
+      ["chunks/lazy.js", 'export const value = "loaded";'],
+    ]);
+
+    const first = respondingModel(modules, { respond: (path) => path !== "chunks/lazy.js" });
+    const second = respondingModel(modules);
+    const controller = trackedController();
+    const app = await loadApp(first.model, controller.signal);
+    const pending = rendered(app, first.model);
+    await vi.waitFor(() => expect(first.requested).toContain("chunks/lazy.js"));
+    controller.abort();
+    // The request notices the disposal before another model exists.
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+
+    expect(await rendered(await loadApp(second.model), second.model)).toBe("loaded");
+    expect(await pending).toBe("loaded");
+  });
+
+  test("reports an abort raised by the app once", async () => {
+    let attempts = 0;
+
+    const source = () => {
+      attempts += 1;
+
+      return 'throw new DOMException("app fetch aborted", "AbortError"); export default {};';
+    };
+
+    const backend = respondingModel(new Map([[APP, source]]));
+
+    await expect(loadApp(backend.model)).rejects.toThrow("app fetch aborted");
+    expect(attempts).toBe(1);
   });
 
   test("keeps the graph when every model is gone", async () => {
@@ -229,6 +274,50 @@ describe("anywidget bundle runtime", () => {
     expect(live.requested).toEqual([APP, "chunks/shared.js", "chunks/lazy.js"]);
   });
 
+  test("prefers the model that answered over a silent one", async () => {
+    vi.useFakeTimers();
+
+    const modules = new Map([
+      [
+        APP,
+        `const chunks = [() => import("./a.js"), () => import("./b.js")];
+        export default {
+          async render({ el }) { el.textContent = (await chunks.shift()()).value; }
+        };`,
+      ],
+      ["chunks/a.js", 'export const value = "a";'],
+      ["chunks/b.js", 'export const value = "b";'],
+    ]);
+
+    const live = respondingModel(modules);
+    const app = await settled(loadApp(live.model));
+    const dead = respondingModel(modules, { respond: false });
+    await settled(loadApp(dead.model));
+    const first = rendered(app, live.model);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(await first).toBe("a");
+
+    expect(await settled(rendered(app, live.model))).toBe("b");
+    expect(dead.requested).toEqual(["chunks/a.js"]);
+  });
+
+  test("reports a refusal when the other models leave", async () => {
+    vi.useFakeTimers();
+    const refused = { error: { code: "not_found", message: "Missing." } };
+    const refusing = respondingModel(new Map([[APP, refused]]));
+    const silent = respondingModel(LAZY, { respond: false });
+    const controller = trackedController();
+    const abandoned = loadApp(silent.model, controller.signal).catch(() => undefined);
+    const failed = expect(loadApp(refusing.model)).rejects.toMatchObject({ code: "not_found" });
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(refusing.requested).toEqual([APP]);
+    controller.abort();
+
+    await failed;
+    await abandoned;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   test("sends one more request when several models answer a probe", async () => {
     vi.useFakeTimers();
     const dead = respondingModel(LAZY, { respond: false });
@@ -275,6 +364,7 @@ describe("anywidget bundle runtime", () => {
     await vi.advanceTimersByTimeAsync(22_000);
 
     await expect(Promise.all([earlier, later])).resolves.toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   test("shares an evaluation failure and starts over for the next model", async () => {

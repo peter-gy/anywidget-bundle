@@ -85,6 +85,30 @@ describe("bundle module loader", () => {
     expect(attempts).toBe(2);
   });
 
+  test("imports the same URL again after the browser could not fetch a dependency", async () => {
+    const source = moduleReader(
+      new Map([["chunks/app.js", 'import "https://example.com/library.js"; export default {};']]),
+    );
+
+    const module = { default: {} };
+
+    const importModule = vi
+      .fn<(url: string) => Promise<object>>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch dynamically imported module"))
+      .mockResolvedValueOnce(module);
+
+    const loader = createModuleLoader("test", source.read, {
+      createModuleUrl: (_source, path) => `custom:${path}`,
+      importModule,
+    });
+
+    await expect(loader.import("chunks/app.js")).rejects.toThrow("Failed to fetch");
+    await expect(loader.import("chunks/app.js")).resolves.toBe(module);
+    await expect(loader.import("chunks/app.js")).resolves.toBe(module);
+    expect(importModule.mock.calls).toEqual([["custom:chunks/app.js"], ["custom:chunks/app.js"]]);
+    expect(source.requested).toEqual(["chunks/app.js"]);
+  });
+
   test("retains module URLs until disposal", async () => {
     const source = moduleReader(
       new Map([

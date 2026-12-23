@@ -90,8 +90,6 @@ async function loadModule(
   path: string,
   preload: readonly string[],
 ): Promise<object> {
-  let url: string;
-
   try {
     const closure = new Map<string, ParsedModule>();
     await Promise.all([
@@ -100,15 +98,15 @@ async function loadModule(
     ]);
     // Construction is synchronous, so concurrent roots share one URL and one
     // ESM instance for each module path.
-    url = createModuleUrl(state, path, closure, []);
+    const url = createModuleUrl(state, path, closure, []);
+
+    return await (state.options.importModule ?? importModuleUrl)(url);
   } catch (error) {
+    // The browser keeps the evaluation result of this URL and returns the same
+    // failure again. An HTTP import that it could not fetch can still recover.
     state.modules.delete(path);
     throw error;
   }
-
-  // Native ESM caches evaluation failures by URL, including failed dependencies.
-  // Preserve that result and identity. Only pre-evaluation failures may retry.
-  return await (state.options.importModule ?? importModuleUrl)(url);
 }
 
 /** Reads a module and every static dependency that has no URL yet. */

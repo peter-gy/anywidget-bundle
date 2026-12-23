@@ -2,7 +2,7 @@ import type { AnyModel } from "@anywidget/types";
 
 import type { AnyWidgetBundleAppModule } from "./types";
 
-import { abortError, isAbortError, untilAborted } from "./abort";
+import { abortError, untilAborted } from "./abort";
 import { createModuleLoader, type ModuleLoaderOptions } from "./module-loader";
 import { createModuleTransport } from "./module-transport";
 import { createModuleReader } from "./protocol";
@@ -33,12 +33,6 @@ export async function loadAnyWidgetBundleApp<ModelState extends Record<string, u
     module = await untilAborted(graph.app(), signal);
   } catch (error) {
     detach();
-
-    // The models that carried this load all left as this one attached.
-    if (isAbortError(error) && !signal.aborted) {
-      return loadAnyWidgetBundleApp(model, bundle, signal, options);
-    }
-
     throw error;
   }
 

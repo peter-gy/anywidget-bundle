@@ -27,7 +27,7 @@ export default defineConfig({
       gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
     },
     {
-      command: `${bin("marimo")} run marimo_app.py --headless --no-token --host 127.0.0.1 --port 27356`,
+      command: `${bin("python")} marimo_app.py`,
       url: "http://127.0.0.1:27356/health",
       timeout: 60_000,
       gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },

@@ -15,7 +15,7 @@ The plugin resolves the configured bundle app and builds two roots. `index.js` i
 
 `anywidget.json` records the build id, bootstrap, stylesheet, app entry, and the path and SHA-256 digest of every JavaScript module that Python may serve. The build validates portable artifact paths, collisions, module references, and static import cycles before it emits the manifest. Split chunks use opaque `chunk-[hash]` names beside the app entry.
 
-The build id is the SHA-256 digest of the bootstrap source and the module digests. The plugin computes it after chunk generation, then replaces two placeholders in the bootstrap with the id and the app's static dependencies. The digest covers the bootstrap before that replacement. Including the bootstrap means that two models share a graph only when both the loader runtime and the application match.
+The build id is the SHA-256 digest of the bootstrap source and the module digests. The plugin computes it after chunk generation, then replaces two placeholders in the bootstrap with the id and the app's static dependencies. The digest covers the bootstrap before that replacement. Including the bootstrap means that two models share a graph only when both the loader runtime and the application match. Unminified output carries source paths relative to the working directory, so builds from different directories can have different ids. That costs sharing between them and never joins different builds.
 
 During development, the plugin exposes `devEntry` with Vite's client and the app export. Its separate URL-path grammar accepts `[A-Za-z0-9._@-]+` segments. Vite serves dependencies and styles directly. Hot updates replace the app lifecycle while the development entry remains mounted.
 
@@ -47,13 +47,13 @@ Static relative dependencies load before their importers. The bootstrap requests
 
 ### Transport
 
-A request goes to the attached model that most recently attached or answered. If that model is disposed or reports an error, the next model repeats the request. The load fails after every attached model has failed.
+A request goes to the attached model that most recently attached or answered. If that model is disposed or reports an error, the next model repeats the request. The load fails after every attached model has reported an error. A request whose models were all disposed waits for the next model, because app code that keeps its import promise outlives them.
 
 A channel can also die without a signal. JupyterLab keeps the models of a restarted kernel and sends no destroy event. After one second without progress, the transport probes the other models. A kernel answers in order, so a probe that returns before the source shows that the first channel is dead or blocked, and the probed model repeats the request. A slow kernel sends the source first and never sends it twice. The load fails with `timeout` after 30 seconds in which no model answers.
 
 ### Failure and retry
 
-Failures before evaluation can retry. When the app fails to load or evaluate, every model waiting for it receives the original error, the graph leaves the registry, and its object URLs are revoked. The next model starts over, so a repaired connection does not require a page reload. A chunk that fails during evaluation after a dynamic import keeps its failure for the life of the graph, because the browser caches it with its dependency identities.
+Failures before evaluation can retry. When the app fails to load or evaluate, every model waiting for it receives the original error, the graph leaves the registry, and its object URLs are revoked. The next model starts over, so a repaired connection does not require a page reload. A failed dynamic import is tried again under the same object URL. The browser returns the original failure for a module that it already evaluated, and repeats a fetch that failed before evaluation.
 
 ### Memory
 

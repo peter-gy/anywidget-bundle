@@ -90,21 +90,21 @@ class Bundle:
     def anywidget_assets(self) -> tuple[str | pathlib.Path, str | pathlib.Path]:
         """Return the anywidget ESM and CSS assets for this bundle."""
 
-        esm, css, _ = self._resolve_assets()
-        return esm, css
+        esm, css, manifest = self._resolve_assets()
+        return esm if manifest is None else self._artifact_path(manifest.entry), css
 
-    def _resolve_assets(
-        self,
-    ) -> tuple[str | pathlib.Path, str | pathlib.Path, _BundleManifest | None]:
+    def _resolve_assets(self) -> tuple[str, str | pathlib.Path, _BundleManifest | None]:
+        """Return the entry URL or source, the stylesheet, and the production manifest."""
+
         dev_server = self._dev_server()
         if dev_server is not None:
             # Vite owns the app graph and imported styles during development.
             return f"{dev_server}{self.dev_entry}?anywidget", "", None
 
         manifest = self._read_manifest()
-        self._check_artifacts(manifest)
+        entry = self._check_artifacts(manifest)
         style = self._artifact_path(manifest.style) if manifest.style is not None else ""
-        return self._artifact_path(manifest.entry), style, manifest
+        return entry, style, manifest
 
     def validate(self) -> None:
         """Validate that the artifacts on disk are the ones the manifest describes."""
@@ -119,7 +119,9 @@ class Bundle:
                     f"anywidget bundle artifact is invalid: {module_path}. {error}"
                 ) from error
 
-    def _check_artifacts(self, manifest: _BundleManifest) -> None:
+    def _check_artifacts(self, manifest: _BundleManifest) -> str:
+        """Check the files that the manifest names and return the entry source."""
+
         # Check the complete graph before a model can request any of its modules.
         artifact_paths = [manifest.entry, *manifest.modules]
         if manifest.style is not None:
@@ -144,11 +146,14 @@ class Bundle:
 
         # The bootstrap names the page-wide graph by this id. An entry from
         # another build would load these modules under the wrong identity.
-        if manifest.id not in _asset_text(self._artifact_path(manifest.entry)):
+        # Callers use the source checked here, since a rebuild can replace the file.
+        entry = _asset_text(self._artifact_path(manifest.entry))
+        if manifest.id not in entry:
             raise BundleArtifactError(
                 f"anywidget bundle entry {manifest.entry} belongs to another build than "
                 f"{_MANIFEST_FILE}. Build the frontend again."
             )
+        return entry
 
     def read_style(self) -> str:
         """Return stylesheet source, or an empty string in CSS-free and development modes."""
@@ -212,8 +217,12 @@ class Bundle:
     def _raise_if_replaced(self, manifest: _BundleManifest) -> None:
         try:
             current = self._read_manifest()
-        except BundleArtifactError:
-            return
+        except BundleArtifactError as error:
+            raise BundleModuleError(
+                "bundle_replaced",
+                f"This widget was created from bundle {manifest.id[:12]}, and its files are gone "
+                "or being rebuilt. Create the widget again after the build completes.",
+            ) from error
         if current.id != manifest.id:
             raise BundleModuleError(
                 "bundle_replaced",
@@ -286,8 +295,7 @@ class BundledWidget(anywidget.AnyWidget):
         # synchronized traits, so materialize file paths before its initializer.
         # A rebuild can replace the files while the kernel runs, so keep the
         # manifest that belongs to this widget's bootstrap.
-        esm, css, self._bundle_manifest = self.bundle._resolve_assets()
-        self._esm = _asset_text(esm)
+        self._esm, css, self._bundle_manifest = self.bundle._resolve_assets()
         self._css = _asset_text(css) if self.include_bundle_css else ""
         super().__init__(*args, **kwargs)
         self.on_msg(self._handle_bundle_message)

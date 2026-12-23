@@ -1,4 +1,4 @@
-import { abortError, isAbortError } from "./abort";
+import { isAbortError } from "./abort";
 import { BundleModuleRequestError, type ModuleReader } from "./protocol";
 
 const QUIET_MS = 1_000;
@@ -11,48 +11,58 @@ export type ModuleTransport = {
   read(path: string): Promise<string>;
 };
 
+type ReaderPool = {
+  /** Ordered by the latest sign of life, which is an attachment or an answer. */
+  readers: Set<ModuleReader>;
+  /** Resumes the reads that lost every model that could carry them. */
+  parked: Set<() => void>;
+};
+
 // Every model that uses a bundle lends its channel, because the model that
 // started a load can be disposed first. A channel can also die silently.
 // JupyterLab keeps the models of a restarted kernel without a destroy event.
 export function createModuleTransport(): ModuleTransport {
-  // Ordered by the latest sign of life, which is an attachment or an answer.
-  const readers = new Set<ModuleReader>();
-
-  const touch = (reader: ModuleReader) => {
-    if (readers.delete(reader)) readers.add(reader);
-  };
+  const pool: ReaderPool = { readers: new Set(), parked: new Set() };
 
   return {
     attach(reader) {
-      readers.add(reader);
+      pool.readers.add(reader);
+
+      for (const resume of pool.parked) resume();
 
       return () => {
-        readers.delete(reader);
+        pool.readers.delete(reader);
         reader.dispose();
       };
     },
-    read: (path) => readThroughAny(readers, touch, path),
+    read: (path) => readThroughAny(pool, path),
   };
 }
 
-function readThroughAny(
-  readers: ReadonlySet<ModuleReader>,
-  touch: (reader: ModuleReader) => void,
-  path: string,
-): Promise<string> {
+function readThroughAny({ readers, parked }: ReaderPool, path: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const settled = new AbortController();
     const requested = new Set<ModuleReader>();
     let probed = new Set<ModuleReader>();
     let outstanding = 0;
     let quietMs = 0;
-    let failure: unknown = abortError();
+    let timer: ReturnType<typeof globalThis.setInterval> | undefined;
+    let failure: unknown;
+
+    const stopWatching = () => {
+      globalThis.clearInterval(timer);
+      timer = undefined;
+    };
 
     const settle = (complete: () => void) => {
       if (settled.signal.aborted) return;
-      globalThis.clearInterval(timer);
+      stopWatching();
       settled.abort();
       complete();
+    };
+
+    const touch = (reader: ModuleReader) => {
+      if (readers.delete(reader)) readers.add(reader);
     };
 
     const request = (reader: ModuleReader) => {
@@ -60,6 +70,7 @@ function readThroughAny(
       probed = new Set();
       quietMs = 0;
       outstanding += 1;
+      timer ??= globalThis.setInterval(watch, QUIET_MS);
       reader.read(path, settled.signal).then(
         (source) => {
           touch(reader);
@@ -71,7 +82,7 @@ function readThroughAny(
           // Disposal says nothing about the bundle, so keep a real failure.
           if (!isAbortError(error)) failure = error;
 
-          if (outstanding === 0) requestNext();
+          if (outstanding === 0 && !settled.signal.aborted) requestNext();
         },
       );
     };
@@ -80,7 +91,18 @@ function readThroughAny(
       const reader = [...readers].reverse().find((candidate) => !requested.has(candidate));
 
       if (reader) request(reader);
-      else settle(() => reject(failure));
+      else if (failure !== undefined) settle(() => reject(failure));
+      else {
+        // Rejecting here would reach app code that outlives these models. An app
+        // that keeps its import promise would then fail for every later model.
+        stopWatching();
+        parked.add(resume);
+      }
+    };
+
+    const resume = () => {
+      parked.delete(resume);
+      requestNext();
     };
 
     // A kernel answers in order. A probe that returns before the source shows
@@ -100,17 +122,15 @@ function readThroughAny(
       );
     };
 
-    const timer = globalThis.setInterval(() => {
+    const watch = () => {
       quietMs += QUIET_MS;
 
       for (const reader of readers) {
         if (!requested.has(reader) && !probed.has(reader)) probe(reader);
       }
 
-      if (quietMs >= TIMEOUT_MS) {
-        settle(() => reject(isAbortError(failure) ? timeoutError(path) : failure));
-      }
-    }, QUIET_MS);
+      if (quietMs >= TIMEOUT_MS) settle(() => reject(failure ?? timeoutError(path)));
+    };
 
     requestNext();
   });

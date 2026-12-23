@@ -23,6 +23,11 @@ search-path = ["packages/widget/src"]
 addopts = ["--strict-config", "--strict-markers"]
 testpaths = ["packages/widget/tests"]
 
+[[tool.ty.overrides]]
+# The browser suite runs this app in the environment that prepare.mjs installs.
+include = ["apps/e2e/marimo_app.py"]
+rules = { unresolved-import = "ignore" }
+
 [tool.ruff]
 line-length = 100
 src = ["packages/widget/src", "packages/widget/tests"]

@@ -80,7 +80,7 @@ Static relative dependencies load before their importers. HTTP imports remain br
 
 Source requests for the static graph run concurrently. Each path has one module instance. Keep optional capabilities behind dynamic imports to reduce startup bytes. The bootstrap is embedded in every model, while the application's static graph is transferred once for each page.
 
-The build rejects missing module references, static import cycles, unsafe artifact paths, path collisions, and emitted assets other than the configured stylesheet.
+The build rejects missing module references, static import cycles, unsafe artifact paths, path collisions, emitted assets other than the configured stylesheet, and chunks that another plugin edits after the manifest is generated.
 
 ### Shared modules
 
@@ -107,13 +107,17 @@ export default (() => {
 }) satisfies AnyWidgetBundleAppModule<{}>;
 ```
 
-Key per-model caches in other modules by the `model` object in a `WeakMap`. A subscription or timer started at the top level of a module runs until the page closes, so start it in `initialize` or `render` and release it through their cleanup.
+Pass that state from the factory to other modules as an argument. anywidget creates a separate `model` object for `initialize` and for each `render` call, so a map keyed by `model` cannot connect them.
+
+A subscription or timer started at the top level of a module runs until the page closes, so start it in `initialize` or `render` and release it through their cleanup.
 
 Builds with different source have different ids and separate module instances, so two versions of a widget can run on one page. The page is the browser document that evaluates the widget. JupyterLab and marimo render outputs in one document. A host that isolates outputs in frames loads the modules once for each frame.
 
-Module requests travel through any live model of the build. When a model is disposed or its kernel stops answering, another model repeats the request. Loading fails with a `timeout` error after 30 seconds in which every kernel stays silent.
+Module requests travel through any live model of the build. When a model is disposed or its kernel stops answering, another model repeats the request. A request that loses its last model waits for the next one. Loading fails with a `timeout` error after 30 seconds in which every kernel stays silent.
 
 A request that fails before evaluation can retry. If the application fails to load, every model waiting for it reports the error, and the next model loads the application again. A dynamically imported chunk that fails during evaluation stays failed until the page reloads.
+
+Code that stores an import promise at the top level of a module also stores its rejection for every later model. This includes `React.lazy`. Clear the stored promise when it rejects so that the next render can request the chunk again.
 
 Evaluated modules stay in memory until the page closes because browsers cannot unload them. Running a cell again reuses them.
 

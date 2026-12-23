@@ -99,6 +99,7 @@ function bundlePlugin(options: BundleOptions): Plugin {
   // Generated source imports a browser-form ID. Keep the resolver's original
   // ID so virtual and out-of-root apps re-enter Vite through the same module.
   const developmentAppIds = new Map<string, string>();
+  let finalDigests = new Map<string, string>();
 
   return {
     name: "anywidget-bundle",
@@ -234,6 +235,8 @@ function bundlePlugin(options: BundleOptions): Plugin {
         entry.code = embed(fail, entry.code, ID_PLACEHOLDER, id);
         entry.code = embed(fail, entry.code, PRELOAD_PLACEHOLDER, preload.join(","));
 
+        finalDigests = new Map([...Object.entries(digests), [entry.fileName, sha256(entry.code)]]);
+
         const manifest: BundleManifest = {
           version: 2,
           id,
@@ -249,6 +252,18 @@ function bundlePlugin(options: BundleOptions): Plugin {
           source: `${JSON.stringify(manifest, null, 2)}\n`,
         });
       },
+    },
+    // Another plugin can still edit a chunk after the manifest describes it.
+    writeBundle(_output, bundle) {
+      for (const [path, digest] of finalDigests) {
+        const chunk = bundle[path];
+
+        if (chunk?.type !== "chunk" || sha256(chunk.code) !== digest) {
+          this.error(
+            `Bundle module ${path} changed after ${MANIFEST_FILE} was generated. Edit chunks in renderChunk, or in a generateBundle hook that runs before anywidgetBundle.`,
+          );
+        }
+      }
     },
   };
 }
