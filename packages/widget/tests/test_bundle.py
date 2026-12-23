@@ -522,10 +522,67 @@ def test_bundle_rejects_an_entry_from_another_build(tmp_path: pathlib.Path) -> N
         Bundle(static_dir).anywidget_assets()
 
 
+def _write_released_0_1_bundle(static_dir: pathlib.Path, **changes: object) -> None:
+    """Write a bundle as the npm releases 0.1.0 and 0.1.1 did."""
+    chunks = static_dir / "chunks"
+    chunks.mkdir(parents=True)
+    (static_dir / "index.js").write_text("export default { render() {} };", encoding="utf-8")
+    (static_dir / "widget.css").write_text(".widget {}", encoding="utf-8")
+    (chunks / "app.js").write_text(_APP_SOURCE, encoding="utf-8")
+    (chunks / "chunk-B1.js").write_text("export const value = 1;", encoding="utf-8")
+    manifest = {
+        "version": 1,
+        "entry": "index.js",
+        "style": "widget.css",
+        "app": "chunks/app.js",
+        "modules": ["chunks/app.js", "chunks/chunk-B1.js"],
+    }
+    (static_dir / "anywidget.json").write_text(json.dumps(manifest | changes), encoding="utf-8")
+
+
+def test_a_widget_published_with_a_0_1_bundle_keeps_working(tmp_path: pathlib.Path) -> None:
+    static_dir = tmp_path / "static"
+    _write_released_0_1_bundle(static_dir)
+    widget = _widget_class_for_static_dir(static_dir)()
+
+    assert widget.get_state(["_esm", "_css"]) == {
+        "_esm": "export default { render() {} };",
+        "_css": ".widget {}",
+    }
+    assert _request(widget, "chunks/chunk-B1.js", version=1) == (
+        {
+            "type": "anywidget-bundle:response",
+            "version": 1,
+            "id": "request-1",
+            "path": "chunks/chunk-B1.js",
+        },
+        [b"export const value = 1;"],
+    )
+    response, buffers = _request(widget, "index.js", version=1)
+    assert (response["version"], response["error"]["code"]) == (1, "invalid_path")
+    assert buffers == []
+    Bundle(static_dir).validate()
+
+
+@pytest.mark.parametrize(
+    "modules",
+    [{"chunks/app.js": _DIGEST}, ["chunks/app.js", "chunks/app.js"], ["../app.js"], [], None],
+)
+def test_a_0_1_manifest_still_needs_a_valid_module_list(
+    tmp_path: pathlib.Path, modules: object
+) -> None:
+    static_dir = tmp_path / "static"
+    _write_released_0_1_bundle(static_dir, modules=modules)
+
+    with pytest.raises(BundleArtifactError, match="manifest modules"):
+        Bundle(static_dir).anywidget_assets()
+
+
 @pytest.mark.parametrize(
     ("request_id", "module_path", "version", "code"),
     [
-        ("request-1", "chunks/app.js", 1, "unsupported_version"),
+        ("request-1", "chunks/app.js", 3, "unsupported_version"),
+        ("request-1", "chunks/app.js", True, "unsupported_version"),
         ("request-1", "chunks/app.js", 2.0, "unsupported_version"),
         (None, "chunks/app.js", 2, "invalid_request"),
         ("request-1", 7, 2, "invalid_request"),

@@ -92,7 +92,7 @@ class Widget(BundledWidget):
 
 Set the class-level `bundle` attribute to the widget's generated frontend directory. `BundledWidget` reads the bootstrap and stylesheet into `_esm` and `_css` before `anywidget.AnyWidget` initializes its synchronized traits.
 
-The widget handles version 2 `anywidget-bundle:request` custom messages. Valid requests name an allowlisted module and receive its UTF-8 source in one binary buffer. A request whose path is `null` receives an empty response that shows the kernel is answering. Invalid request shapes and protocol versions receive structured errors.
+The widget handles `anywidget-bundle:request` custom messages of versions 1 and 2, so widgets published with an earlier npm release keep working. Valid requests name an allowlisted module and receive its UTF-8 source in one binary buffer. A request whose path is `null` receives an empty response that shows the kernel is answering. Invalid request shapes and protocol versions receive structured errors.
 
 A widget serves the build it was created from. After a rebuild under a running kernel, module requests from existing widgets fail with `bundle_replaced`. The message names both builds, or states that the new build is still incomplete. Create the widget again to use the new build. Other custom-message envelopes remain available to the bundle app.
 

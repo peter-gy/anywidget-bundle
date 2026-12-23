@@ -19,8 +19,11 @@ import traitlets
 
 _DEFAULT_DEV_ENTRY = "/@anywidget-bundle/entry"
 _MANIFEST_FILE = "anywidget.json"
-_MANIFEST_VERSION = 2
-_PROTOCOL_VERSION = 2
+# A published widget keeps the manifest and the bootstrap of the npm release that
+# built it, while installers pick this package separately. Read every released
+# manifest version, and answer the message protocol of the same number.
+_FORMAT_VERSIONS = (1, 2)
+_FORMAT_VERSION = _FORMAT_VERSIONS[-1]
 _STATUS_VERSION = 1
 _REQUEST_TYPE = "anywidget-bundle:request"
 _RESPONSE_TYPE = "anywidget-bundle:response"
@@ -50,17 +53,18 @@ class BundleModuleError(RuntimeError):
 
 @dataclasses.dataclass(frozen=True)
 class _BundleManifest:
-    id: str
+    # Version 1 has no id and no digests.
+    id: str | None
     entry: str
     style: str | None
     app: str
     # Maps each path Python may serve to the digest of its source.
-    modules: Mapping[str, str]
+    modules: Mapping[str, str | None]
 
 
 @dataclasses.dataclass(frozen=True, init=False)
 class Bundle:
-    """Resolve assets from a version 2 ``anywidget.json`` manifest.
+    """Resolve assets from an ``anywidget.json`` manifest.
 
     ``static_dir`` is resolved when the bundle is created, so later working
     directory changes do not affect artifact lookup. ``dev_server_env`` names
@@ -148,7 +152,7 @@ class Bundle:
         # another build would load these modules under the wrong identity.
         # Callers use the source checked here, since a rebuild can replace the file.
         entry = _asset_text(self._artifact_path(manifest.entry))
-        if manifest.id not in entry:
+        if manifest.id is not None and manifest.id not in entry:
             raise BundleArtifactError(
                 f"anywidget bundle entry {manifest.entry} belongs to another build than "
                 f"{_MANIFEST_FILE}. Build the frontend again."
@@ -206,7 +210,8 @@ class Bundle:
 
         # The page shares this source between models by bundle id, so a file from
         # another build must never be served under it.
-        if hashlib.sha256(source).hexdigest() != manifest.modules[module_path]:
+        digest = manifest.modules[module_path]
+        if digest is not None and hashlib.sha256(source).hexdigest() != digest:
             self._raise_if_replaced(manifest)
             raise BundleModuleError(
                 "digest_mismatch",
@@ -215,6 +220,8 @@ class Bundle:
         return source
 
     def _raise_if_replaced(self, manifest: _BundleManifest) -> None:
+        if manifest.id is None:
+            return
         try:
             current = self._read_manifest()
         except BundleArtifactError as error:
@@ -224,10 +231,11 @@ class Bundle:
                 "or being rebuilt. Create the widget again after the build completes.",
             ) from error
         if current.id != manifest.id:
+            replacement = f"bundle {current.id[:12]}" if current.id else "an older bundle"
             raise BundleModuleError(
                 "bundle_replaced",
                 f"This widget was created from bundle {manifest.id[:12]}, and its files now "
-                f"hold bundle {current.id[:12]}. Create the widget again to use the new build.",
+                f"hold {replacement}. Create the widget again to use the new build.",
             )
 
     def _read_manifest(self) -> _BundleManifest:
@@ -337,19 +345,21 @@ class BundledWidget(anywidget.AnyWidget):
 
         request_id = content.get("id")
         module_path = content.get("path")
+        version = content.get("version")
+        supported = _is_version(version, *_FORMAT_VERSIONS)
         # Imports can resolve out of order, so every response carries enough
         # request identity for the browser to settle the matching promise.
         response: dict[str, Any] = {
             "type": _RESPONSE_TYPE,
-            "version": _PROTOCOL_VERSION,
+            "version": version if supported else _FORMAT_VERSION,
             "id": request_id if isinstance(request_id, str) else "",
             "path": module_path if isinstance(module_path, str) else None,
         }
 
-        if not _is_version(content.get("version"), _PROTOCOL_VERSION):
+        if not supported:
             response["error"] = {
                 "code": "unsupported_version",
-                "message": f"Bundle module protocol version must be {_PROTOCOL_VERSION}.",
+                "message": f"Bundle module protocol version must be one of {_FORMAT_VERSIONS}.",
             }
             self.send(response)
             return
@@ -394,13 +404,14 @@ def _load_manifest(text: str) -> _BundleManifest:
 def _parse_manifest(raw: object) -> _BundleManifest:
     if not isinstance(raw, Mapping):
         raise BundleArtifactError("anywidget bundle manifest must be an object")
-    if not _is_version(raw.get("version"), _MANIFEST_VERSION):
+    if not _is_version(raw.get("version"), *_FORMAT_VERSIONS):
         raise BundleArtifactError(
-            f"anywidget bundle manifest version must be {_MANIFEST_VERSION}. Build the frontend "
-            "with the npm anywidget-bundle version that matches this Python package."
+            f"anywidget bundle manifest version must be one of {_FORMAT_VERSIONS}. Upgrade the "
+            "Python package anywidget-bundle to read this bundle."
         )
-    bundle_id = raw.get("id")
-    if not _is_sha256(bundle_id):
+    digests = raw.get("version") != 1
+    bundle_id = raw.get("id") if digests else None
+    if digests and not _is_sha256(bundle_id):
         raise BundleArtifactError("anywidget bundle manifest id must be a SHA-256 digest")
     entry = raw.get("entry")
     if not isinstance(entry, str) or not _is_javascript_path(entry):
@@ -428,13 +439,7 @@ def _parse_manifest(raw: object) -> _BundleManifest:
             "anywidget bundle manifest app must be a relative JavaScript path"
         )
 
-    modules = raw.get("modules")
-    if not isinstance(modules, Mapping) or not all(
-        _is_javascript_path(path) and _is_sha256(digest) for path, digest in modules.items()
-    ):
-        raise BundleArtifactError(
-            "anywidget bundle manifest modules must map JavaScript paths to SHA-256 digests"
-        )
+    modules = _parse_digests(raw.get("modules")) if digests else _parse_paths(raw.get("modules"))
     # anywidget evaluates entry directly. The runtime requests app and split
     # chunks through modules, which is the transport allowlist.
     if app not in modules or entry in modules:
@@ -455,9 +460,31 @@ def _parse_manifest(raw: object) -> _BundleManifest:
     )
 
 
-def _is_version(value: object, expected: int) -> bool:
+def _parse_digests(modules: object) -> Mapping[str, str]:
+    if not isinstance(modules, Mapping) or not all(
+        _is_javascript_path(path) and _is_sha256(digest) for path, digest in modules.items()
+    ):
+        raise BundleArtifactError(
+            "anywidget bundle manifest modules must map JavaScript paths to SHA-256 digests"
+        )
+    return modules
+
+
+def _parse_paths(modules: object) -> Mapping[str, None]:
+    if (
+        not isinstance(modules, list)
+        or not all(isinstance(path, str) and _is_javascript_path(path) for path in modules)
+        or len(modules) != len(set(modules))
+    ):
+        raise BundleArtifactError(
+            "anywidget bundle manifest modules must be unique JavaScript paths"
+        )
+    return dict.fromkeys(modules)
+
+
+def _is_version(value: object, *expected: int) -> bool:
     # bool compares equal to 1, so check the exact integer type.
-    return type(value) is int and value == expected
+    return type(value) is int and value in expected
 
 
 def _is_sha256(value: object) -> TypeGuard[str]:

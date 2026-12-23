@@ -55,6 +55,8 @@ The `output` option may replace the entry, app, and stylesheet paths. Keep `anyw
 
 `id` is the digest of the bootstrap source and the module digests. The bootstrap embeds it as the page-wide identity of the graph. Compute it in the build after chunk generation, and never derive it from versions or time. Python must verify a module against the manifest of the requesting widget before it sends the source.
 
+The Python package must read every manifest version that an npm release has written, and answer its message protocol. Published widget wheels keep their old bundle and accept newer Python packages. Before a release, install the newest widget published with the previous format against the candidate.
+
 Each slash-separated artifact path segment must match `[A-Za-z0-9._-]+`. Reject `.` and `..`, trailing dots, and the case-insensitive Windows reserved basenames `CON`, `PRN`, `AUX`, `NUL`, `COM1` through `COM9`, and `LPT1` through `LPT9`. JavaScript and stylesheet paths require a filename before their extension. Compare artifact paths using ASCII lowercase and reject both case aliases and file-directory overlaps. Emit split chunks beside the app entry as opaque `chunk-[hash]` files with the app entry's extension.
 
 `devEntry` uses a separate absolute URL-path grammar. Its nonempty segments match `[A-Za-z0-9._@-]+` and cannot be `.` or `..`. Reject queries, fragments, percent escapes, and backslashes.

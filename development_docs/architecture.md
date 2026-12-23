@@ -25,6 +25,8 @@ During development, the plugin exposes `devEntry` with Vite's client and the app
 
 Each widget keeps the manifest that belongs to its bootstrap. Python verifies a module against that manifest before sending it, because the page shares the source under the build id. When the files on disk hold another build, the request fails with `bundle_replaced`.
 
+A published widget wheel keeps the manifest and bootstrap of the npm release that built it, while installers resolve the Python package separately. Python therefore reads every released manifest version and answers requests in the protocol version they carry. Version 1 has no build id and no digests.
+
 Module requests carry protocol version, request ID, and manifest path. A `null` path is a probe, which Python answers with the metadata alone. A successful response echoes that metadata and sends JavaScript source in one binary buffer. An error response carries a structured code and message with no source buffer. Envelopes for other widget protocols pass through the shared custom-message channel.
 
 The consuming Python project packages the complete generated static directory in its wheel. The generic `anywidget-bundle` Python distribution provides the loader classes, while each widget distribution owns its bootstrap, manifest, chunks, and stylesheet.
