@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -9,17 +9,6 @@ resolution-markers = [
 [options]
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P2D"
-
-[options.exclude-newer-package]
-gistwidget = false
-jupyter-book-marimo = false
-marimo = false
-marimo-export = false
-marimo-jupyter-extension = false
-marimo-lens = false
-marimo-studio = false
-mkdocs-marimo = false
-moutils = false
 
 [manifest]
 members = [
