@@ -13,7 +13,7 @@ export type LoadApp<ModelState extends Record<string, unknown>> = (
 type Cleanup = () => void | Promise<void>;
 
 class LifecycleCleanupError extends Error {
-  constructor(readonly errors: readonly unknown[]) {
+  constructor(readonly errors: ReadonlyArray<unknown>) {
     super("Anywidget bundle lifecycle cleanup failed.");
     this.name = "LifecycleCleanupError";
   }
@@ -52,8 +52,8 @@ type InitializeResult<ModelState extends Record<string, unknown>> = Awaited<
 
 export type BundleLifecycle<ModelState extends Record<string, unknown>> = {
   widget: AnyWidget<ModelState>;
-  update(loadApp: LoadApp<ModelState>): Promise<void>;
-  dispose(): Promise<void>;
+  update: (loadApp: LoadApp<ModelState>) => Promise<void>;
+  dispose: () => Promise<void>;
 };
 
 export function createBundleLifecycle<ModelState extends Record<string, unknown>>(
@@ -72,7 +72,9 @@ export function createBundleLifecycle<ModelState extends Record<string, unknown>
     };
 
     const initialize = (props: InitializeProps<ModelState>) => {
-      if (state.props) throw new Error("Anywidget bundle initialized more than once.");
+      if (state.props) {
+        throw new Error("Anywidget bundle initialized more than once.");
+      }
       props.signal.throwIfAborted();
       state.props = props;
       models.add(state);
@@ -89,7 +91,9 @@ export function createBundleLifecycle<ModelState extends Record<string, unknown>
     };
 
     const render = async (props: RenderProps<ModelState>) => {
-      if (!state.props) throw new Error("Anywidget bundle rendered before initialization.");
+      if (!state.props) {
+        throw new Error("Anywidget bundle rendered before initialization.");
+      }
       await modelReady(state);
 
       if (state.disposed || props.signal.aborted) {
@@ -141,7 +145,9 @@ export function createBundleLifecycle<ModelState extends Record<string, unknown>
           state.generation = generation;
 
           const operation = runAfter(state.operation, async () => {
-            if (!isCurrent(state, generation)) return;
+            if (!isCurrent(state, generation)) {
+              return;
+            }
             await restartModel(state, loadApp, generation);
           });
 
@@ -164,7 +170,9 @@ async function startModel<ModelState extends Record<string, unknown>>(
 ): Promise<void> {
   const props = state.props;
 
-  if (!props || !isCurrent(state, generation)) return;
+  if (!props || !isCurrent(state, generation)) {
+    return;
+  }
   reportStatus(props.model, "loading");
   let app: AnyWidgetBundleApp<ModelState>;
 
@@ -176,13 +184,17 @@ async function startModel<ModelState extends Record<string, unknown>>(
       ),
     );
   } catch (error) {
-    if (!isCurrent(state, generation)) return;
+    if (!isCurrent(state, generation)) {
+      return;
+    }
     reportStatus(props.model, "error", "load", error);
     generation.abort();
     throw error;
   }
 
-  if (!isCurrent(state, generation)) return;
+  if (!isCurrent(state, generation)) {
+    return;
+  }
   state.app = app;
   let result: InitializeResult<ModelState>;
 
@@ -196,7 +208,9 @@ async function startModel<ModelState extends Record<string, unknown>>(
       throw new Error("Anywidget bundle initialize must return a cleanup function or nothing.");
     }
   } catch (error) {
-    if (!isCurrent(state, generation)) return;
+    if (!isCurrent(state, generation)) {
+      return;
+    }
     reportStatus(props.model, "error", "initialize", error);
     generation.abort();
     throw error;
@@ -218,10 +232,14 @@ async function renderView<ModelState extends Record<string, unknown>>(
   state: ModelLifecycle<ModelState>,
   view: ViewState<ModelState>,
 ): Promise<void> {
-  if (state.disposed || view.disposed || view.props.signal.aborted) return;
+  if (state.disposed || view.disposed || view.props.signal.aborted) {
+    return;
+  }
   const app = state.app;
 
-  if (!app) throw new Error("Anywidget bundle rendered before initialization.");
+  if (!app) {
+    throw new Error("Anywidget bundle rendered before initialization.");
+  }
   const generation = state.generation;
   view.controller = new AbortController();
   let cleanup: Awaited<ReturnType<NonNullable<typeof app.render>>>;
@@ -237,7 +255,9 @@ async function renderView<ModelState extends Record<string, unknown>>(
       ]),
     });
   } catch (error) {
-    if (!isViewCurrent(state, view, generation)) return;
+    if (!isViewCurrent(state, view, generation)) {
+      return;
+    }
     reportStatus(view.props.model, "error", "render", error);
     view.controller.abort();
     throw error;
@@ -253,7 +273,9 @@ async function restartModel<ModelState extends Record<string, unknown>>(
 ): Promise<void> {
   const props = state.props;
 
-  if (!props || !isCurrent(state, generation)) return;
+  if (!props || !isCurrent(state, generation)) {
+    return;
+  }
   state.app = undefined;
   const views = [...state.views].filter((view) => !view.disposed);
   // Views depend on initialized model state. Finish their cleanup before model
@@ -263,10 +285,14 @@ async function restartModel<ModelState extends Record<string, unknown>>(
     () => cleanupModel(state),
   );
 
-  if (state.disposed) return;
+  if (state.disposed) {
+    return;
+  }
   await startModel(state, loadApp, generation);
 
-  if (!isCurrent(state, generation)) return;
+  if (!isCurrent(state, generation)) {
+    return;
+  }
   await settleOperations(
     views.flatMap((view) => (view.disposed ? [] : [scheduleViewRender(state, view)])),
   );
@@ -276,12 +302,16 @@ function disposeModel<ModelState extends Record<string, unknown>>(
   models: Set<ModelLifecycle<ModelState>>,
   state: ModelLifecycle<ModelState>,
 ): Promise<void> {
-  if (state.disposal) return state.disposal;
+  if (state.disposal) {
+    return state.disposal;
+  }
   state.disposed = true;
   state.generation.abort();
   state.app = undefined;
 
-  if (state.props && state.onAbort) state.props.signal.removeEventListener("abort", state.onAbort);
+  if (state.props && state.onAbort) {
+    state.props.signal.removeEventListener("abort", state.onAbort);
+  }
   state.controller.abort();
   const operation = state.operation;
   const viewDisposals = [...state.views].map((view) => disposeView(state, view));
@@ -297,7 +327,9 @@ function disposeModel<ModelState extends Record<string, unknown>>(
     } finally {
       models.delete(state);
 
-      if (state.props) reportStatus(state.props.model, "disposed");
+      if (state.props) {
+        reportStatus(state.props.model, "disposed");
+      }
     }
   })();
 
@@ -310,7 +342,9 @@ function disposeView<ModelState extends Record<string, unknown>>(
   state: ModelLifecycle<ModelState>,
   view: ViewState<ModelState>,
 ): Promise<void> {
-  if (view.disposal) return view.disposal;
+  if (view.disposal) {
+    return view.disposal;
+  }
   view.disposed = true;
   view.props.signal.removeEventListener("abort", view.onAbort);
   view.controller.abort();
@@ -333,17 +367,23 @@ function disposeView<ModelState extends Record<string, unknown>>(
 function cleanupView<ModelState extends Record<string, unknown>>(
   view: ViewState<ModelState>,
 ): Promise<void> {
-  if (view.cleanupOperation) return view.cleanupOperation;
+  if (view.cleanupOperation) {
+    return view.cleanupOperation;
+  }
   const cleanup = view.cleanup;
   view.cleanup = undefined;
-  let operation!: Promise<void>;
-  operation = (async () => {
+
+  const settle = async () => {
     try {
       await runCleanup(cleanup);
     } finally {
-      if (view.cleanupOperation === operation) view.cleanupOperation = undefined;
+      if (view.cleanupOperation === operation) {
+        view.cleanupOperation = undefined;
+      }
     }
-  })();
+  };
+
+  const operation = settle();
   view.cleanupOperation = operation;
 
   return operation;
@@ -352,16 +392,22 @@ function cleanupView<ModelState extends Record<string, unknown>>(
 function cleanupModel<ModelState extends Record<string, unknown>>(
   state: ModelLifecycle<ModelState>,
 ): Promise<void> {
-  if (state.cleanupOperation) return state.cleanupOperation;
+  if (state.cleanupOperation) {
+    return state.cleanupOperation;
+  }
   const cleanup = takeInitializeCleanup(state);
-  let operation!: Promise<void>;
-  operation = (async () => {
+
+  const settle = async () => {
     try {
       await runCleanup(cleanup);
     } finally {
-      if (state.cleanupOperation === operation) state.cleanupOperation = undefined;
+      if (state.cleanupOperation === operation) {
+        state.cleanupOperation = undefined;
+      }
     }
-  })();
+  };
+
+  const operation = settle();
   state.cleanupOperation = operation;
 
   return operation;
@@ -385,7 +431,9 @@ function scheduleViewRender<ModelState extends Record<string, unknown>>(
 }
 
 async function runCleanup(cleanup: Cleanup | undefined): Promise<void> {
-  if (cleanup) await cleanup();
+  if (cleanup) {
+    await cleanup();
+  }
 }
 
 function takeInitializeCleanup<ModelState extends Record<string, unknown>>(
@@ -401,12 +449,12 @@ function ignoreAbortCleanupError(operation: Promise<void>): void {
   void operation.catch(() => undefined);
 }
 
-async function settleOperations(operations: readonly Promise<unknown>[]): Promise<void> {
+async function settleOperations(operations: ReadonlyArray<Promise<unknown>>): Promise<void> {
   throwOperationErrors(await collectOperationErrors(operations));
 }
 
 async function settleTeardown(
-  viewOperations: readonly Promise<unknown>[],
+  viewOperations: ReadonlyArray<Promise<unknown>>,
   cleanupInitialize: () => Promise<void>,
 ): Promise<void> {
   const errors = await collectOperationErrors(viewOperations);
@@ -414,18 +462,26 @@ async function settleTeardown(
   throwOperationErrors(errors);
 }
 
-async function collectOperationErrors(operations: readonly Promise<unknown>[]): Promise<unknown[]> {
+async function collectOperationErrors(
+  operations: ReadonlyArray<Promise<unknown>>,
+): Promise<Array<unknown>> {
   const results = await Promise.allSettled(operations);
 
-  return results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  return results.flatMap((result): Array<unknown> =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
 }
 
-function throwOperationErrors(errors: readonly unknown[]): void {
+function throwOperationErrors(errors: ReadonlyArray<unknown>): void {
   const uniqueErrors = [...new Set(errors)];
 
-  if (uniqueErrors.length === 1) throw uniqueErrors[0];
+  if (uniqueErrors.length === 1) {
+    throw uniqueErrors[0];
+  }
 
-  if (uniqueErrors.length > 1) throw new LifecycleCleanupError(uniqueErrors);
+  if (uniqueErrors.length > 1) {
+    throw new LifecycleCleanupError(uniqueErrors);
+  }
 }
 
 function isViewCurrent<ModelState extends Record<string, unknown>>(
@@ -462,10 +518,14 @@ async function modelReady<ModelState extends Record<string, unknown>>(
   try {
     await operation;
   } catch (error) {
-    if (operation === state.operation && !state.disposed) throw error;
+    if (operation === state.operation && !state.disposed) {
+      throw error;
+    }
   }
 
-  if (operation !== state.operation) await modelReady(state);
+  if (operation !== state.operation) {
+    await modelReady(state);
+  }
 }
 
 export async function instantiateAnyWidgetBundleApp<ModelState extends Record<string, unknown>>(
@@ -499,7 +559,9 @@ export async function instantiateAnyWidgetBundleApp<ModelState extends Record<st
     throw new Error("Anywidget bundle definition must provide initialize or render.");
   }
 
-  if (!isAppDefinition<ModelState>(app)) throw new Error("Invalid anywidget bundle definition.");
+  if (!isAppDefinition<ModelState>(app)) {
+    throw new Error("Invalid anywidget bundle definition.");
+  }
 
   return app;
 }

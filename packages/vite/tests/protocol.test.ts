@@ -3,10 +3,12 @@ import { afterEach, describe, expect, test } from "vite-plus/test";
 import { createModuleReader } from "../src/protocol";
 import { respondingModel, sourceBuffer } from "./testing";
 
-const controllers: AbortController[] = [];
+const controllers: Array<AbortController> = [];
 
 afterEach(() => {
-  for (const controller of controllers.splice(0)) controller.abort();
+  for (const controller of controllers.splice(0)) {
+    controller.abort();
+  }
 });
 
 describe("bundle module protocol", () => {
@@ -48,8 +50,11 @@ describe("bundle module protocol", () => {
       );
       expect(backend.requested).toEqual(["chunks/app.js"]);
     } finally {
-      if (descriptor) Object.defineProperty(globalThis.crypto, "randomUUID", descriptor);
-      else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+      if (descriptor) {
+        Object.defineProperty(globalThis.crypto, "randomUUID", descriptor);
+      } else {
+        Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+      }
     }
   });
 

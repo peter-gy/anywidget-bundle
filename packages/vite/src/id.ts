@@ -3,7 +3,9 @@ let fallbackSequence = 0;
 export function createBundleId(): string {
   const crypto = globalThis.crypto;
 
-  if (crypto?.randomUUID !== undefined) return crypto.randomUUID();
+  if (crypto?.randomUUID !== undefined) {
+    return crypto.randomUUID();
+  }
   fallbackSequence += 1;
 
   return `bundle-${fallbackSequence.toString(36)}-${randomPart()}`;

@@ -17,6 +17,7 @@
     "check:knip": "knip --treat-config-hints-as-errors"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "catalog:",
     "knip": "6.35.1",
     "typescript": "catalog:",
     "vite-plus": "catalog:",

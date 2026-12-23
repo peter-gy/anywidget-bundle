@@ -6,7 +6,7 @@ export function reportStatus(
   phase?: "load" | "initialize" | "render",
   cause?: unknown,
 ): void {
-  const error =
+  const failure =
     state === "error"
       ? {
           phase,
@@ -16,14 +16,19 @@ export function reportStatus(
         }
       : undefined;
 
-  if (error) console.error("Anywidget bundle lifecycle failed.", cause);
+  if (failure) {
+    console.error("Anywidget bundle lifecycle failed.", cause);
+  }
 
   try {
     const report = { type: "anywidget-bundle:status", version: 1, state };
 
-    if (error) model.send({ ...report, error });
-    else model.send(report);
-  } catch (cause) {
-    console.error("Could not report anywidget bundle status.", cause);
+    if (failure) {
+      model.send({ ...report, error: failure });
+    } else {
+      model.send(report);
+    }
+  } catch (error) {
+    console.error("Could not report anywidget bundle status.", error);
   }
 }

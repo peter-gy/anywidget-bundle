@@ -12,7 +12,7 @@ const RESPONSE_TYPE = "anywidget-bundle:response";
 
 type PendingRequest = {
   path: string | null;
-  accept(buffers: readonly DataView[]): void;
+  accept(buffers: ReadonlyArray<DataView>): void;
   reject(cause: unknown): void;
 };
 
@@ -39,14 +39,19 @@ export function createModuleReader(model: AnyWidgetBundleModel, signal: AbortSig
 
   // Custom responses can arrive out of order on a shared model channel. Match
   // both request ID and echoed path before accepting source.
-  const onMessage: Parameters<AnyWidgetBundleModel["on"]>[1] = (message, buffers: DataView[]) => {
+  const onMessage: Parameters<AnyWidgetBundleModel["on"]>[1] = (
+    message,
+    buffers: Array<DataView>,
+  ) => {
     if (!isResponseEnvelope(message)) {
       return;
     }
 
     const request = pending.get(message.id);
 
-    if (!request) return;
+    if (!request) {
+      return;
+    }
     finish(message.id, () => {
       if (
         message.version !== PROTOCOL_VERSION ||
@@ -87,13 +92,17 @@ export function createModuleReader(model: AnyWidgetBundleModel, signal: AbortSig
   const finish = (id: string, complete: () => void) => {
     const request = pending.get(id);
 
-    if (!request) return;
+    if (!request) {
+      return;
+    }
     pending.delete(id);
     complete();
   };
 
   const dispose = () => {
-    if (disposed) return;
+    if (disposed) {
+      return;
+    }
     disposed = true;
     signal.removeEventListener("abort", dispose);
     model.off("msg:custom", onMessage);
@@ -106,14 +115,18 @@ export function createModuleReader(model: AnyWidgetBundleModel, signal: AbortSig
   model.on("msg:custom", onMessage);
   signal.addEventListener("abort", dispose, { once: true });
 
-  if (signal.aborted) dispose();
+  if (signal.aborted) {
+    dispose();
+  }
 
   const request = <Value>(
     path: string | null,
     withdrawal: AbortSignal,
-    accept: (buffers: readonly DataView[]) => Value,
+    accept: (buffers: ReadonlyArray<DataView>) => Value,
   ) => {
-    if (disposed || withdrawal.aborted) return Promise.reject<Value>(abortError());
+    if (disposed || withdrawal.aborted) {
+      return Promise.reject<Value>(abortError());
+    }
     const id = createBundleId();
 
     return new Promise<Value>((resolve, reject) => {
@@ -135,11 +148,11 @@ export function createModuleReader(model: AnyWidgetBundleModel, signal: AbortSig
 
       try {
         model.send({ type: REQUEST_TYPE, version: PROTOCOL_VERSION, id, path });
-      } catch (cause) {
+      } catch (error) {
         finish(id, () =>
           reject(
             new BundleModuleRequestError("send_failed", "Could not send a bundle module request.", {
-              cause,
+              cause: error,
             }),
           ),
         );
@@ -154,7 +167,7 @@ export function createModuleReader(model: AnyWidgetBundleModel, signal: AbortSig
   };
 }
 
-function decodeSource(path: string, buffers: readonly DataView[]): string {
+function decodeSource(path: string, buffers: ReadonlyArray<DataView>): string {
   if (buffers.length !== 1) {
     throw new BundleModuleRequestError(
       "invalid_response",

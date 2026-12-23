@@ -2,8 +2,8 @@ import { isString } from "./guards";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
-import { fileURLToPath } from "node:url";
-import { normalizePath, type Plugin, type UserConfig } from "vite";
+import { normalizePath } from "vite";
+import type { Plugin, UserConfig } from "vite";
 
 import {
   artifactPathsConflict,
@@ -46,8 +46,8 @@ type ChunkInfo = {
   type: "chunk";
   fileName: string;
   code: string;
-  imports: string[];
-  dynamicImports: string[];
+  imports: Array<string>;
+  dynamicImports: Array<string>;
 };
 
 type AssetInfo = {
@@ -127,19 +127,29 @@ function bundlePlugin(options: BundleOptions): Plugin {
       root = config.root;
     },
     async buildStart() {
-      if (command !== "build") return;
+      if (command !== "build") {
+        return;
+      }
       buildAppId = await resolveAppImport(this, options.app);
       validateResolvedAppImport(buildAppId);
     },
     resolveId(id) {
-      if (id === DEV_RUNTIME_ID) return runtimeSourcePath("dev");
+      if (id === DEV_RUNTIME_ID) {
+        return runtimeSourcePath("dev");
+      }
 
-      if (id === BUILD_APP_ID) return buildAppId;
+      if (id === BUILD_APP_ID) {
+        return buildAppId;
+      }
 
-      if (isDevelopmentEntryRequest(id, options.devEntry)) return resolvedDevEntryId;
+      if (isDevelopmentEntryRequest(id, options.devEntry)) {
+        return resolvedDevEntryId;
+      }
       const appId = developmentAppIds.get(id);
 
-      if (appId) return appId;
+      if (appId) {
+        return appId;
+      }
 
       return null;
     },
@@ -167,7 +177,9 @@ function bundlePlugin(options: BundleOptions): Plugin {
     generateBundle: {
       order: "post",
       handler(_output, bundle) {
-        if (command !== "build") return;
+        if (command !== "build") {
+          return;
+        }
         const fail = (message: string): never => this.error(message);
 
         const chunks = Object.values(bundle).filter(
@@ -177,9 +189,13 @@ function bundlePlugin(options: BundleOptions): Plugin {
         const entry = chunks.find((chunk) => chunk.fileName === options.output.entry);
         const app = chunks.find((chunk) => chunk.fileName === options.output.app);
 
-        if (!entry) this.error(`Missing generated anywidget entry ${options.output.entry}.`);
+        if (!entry) {
+          this.error(`Missing generated anywidget entry ${options.output.entry}.`);
+        }
 
-        if (!app) this.error(`Missing generated anywidget app ${options.output.app}.`);
+        if (!app) {
+          this.error(`Missing generated anywidget app ${options.output.app}.`);
+        }
 
         // anywidget evaluates entry from _esm. App and other chunks are fetched
         // through Python, so entry must remain self-contained.
@@ -340,10 +356,12 @@ function developmentEntrySource(app: string): string {
 
 function validateModuleFiles(
   error: (message: string) => never,
-  modules: readonly string[],
+  modules: ReadonlyArray<string>,
   app: string,
 ): void {
-  if (!modules.includes(app)) error(`Bundle modules must include ${app}.`);
+  if (!modules.includes(app)) {
+    error(`Bundle modules must include ${app}.`);
+  }
 
   for (const path of modules) {
     if (!isJavaScriptArtifactPath(path)) {
@@ -354,11 +372,13 @@ function validateModuleFiles(
 
 function validateChunkReferences(
   error: (message: string) => never,
-  chunks: readonly ChunkInfo[],
+  chunks: ReadonlyArray<ChunkInfo>,
   modules: ReadonlySet<string>,
 ): void {
   for (const chunk of chunks) {
-    if (!modules.has(chunk.fileName)) continue;
+    if (!modules.has(chunk.fileName)) {
+      continue;
+    }
 
     for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) {
       if (!modules.has(dependency) && !isUrlImport(dependency)) {
@@ -375,10 +395,10 @@ function isUrlImport(specifier: string): boolean {
 /** Returns the app's transitive static dependencies and rejects static cycles. */
 function appDependencies(
   error: (message: string) => never,
-  chunks: readonly ChunkInfo[],
-  modules: readonly string[],
+  chunks: ReadonlyArray<ChunkInfo>,
+  modules: ReadonlyArray<string>,
   app: string,
-): string[] {
+): Array<string> {
   // The browser creates Blob URLs dependency-first. A static cycle has no first
   // URL that can be embedded, so reject it while the bundler exposes the graph.
   const graph = new Map(
@@ -393,12 +413,18 @@ function appDependencies(
   const active = new Set<string>();
 
   const visit = (path: string) => {
-    if (active.has(path)) error(`Static anywidget bundle import cycle includes ${path}.`);
+    if (active.has(path)) {
+      error(`Static anywidget bundle import cycle includes ${path}.`);
+    }
 
-    if (visited.has(path)) return;
+    if (visited.has(path)) {
+      return;
+    }
     active.add(path);
 
-    for (const dependency of graph.get(path) ?? []) visit(dependency);
+    for (const dependency of graph.get(path) ?? []) {
+      visit(dependency);
+    }
     active.delete(path);
     visited.add(path);
   };
@@ -406,7 +432,9 @@ function appDependencies(
   visit(app);
   const dependencies = [...visited].filter((path) => path !== app);
 
-  for (const path of graph.keys()) visit(path);
+  for (const path of graph.keys()) {
+    visit(path);
+  }
 
   return dependencies;
 }
@@ -432,7 +460,7 @@ function embed(
 
 function validateAssets(
   error: (message: string) => never,
-  assets: readonly AssetInfo[],
+  assets: ReadonlyArray<AssetInfo>,
   styleFile: string,
 ): string | null {
   let style: string | null = null;
@@ -442,7 +470,9 @@ function validateAssets(
       error(`Unsupported emitted anywidget bundle asset ${asset.fileName}.`);
     }
 
-    if (style) error(`The anywidget bundle emitted more than one ${styleFile}.`);
+    if (style) {
+      error(`The anywidget bundle emitted more than one ${styleFile}.`);
+    }
     style = styleFile;
   }
 
@@ -450,7 +480,9 @@ function validateAssets(
 }
 
 function resolveOptions(options: AnyWidgetBundleOptions): BundleOptions {
-  if (!isPlainObject(options)) throw new Error("anywidgetBundle options must be an object.");
+  if (!isPlainObject(options)) {
+    throw new Error("anywidgetBundle options must be an object.");
+  }
 
   for (const key of Object.keys(options)) {
     if (key !== "app" && key !== "outDir" && key !== "devEntry" && key !== "output") {
@@ -556,13 +588,15 @@ function validateOutDir(root: string, outDir: string): void {
 }
 
 function canonicalPath(path: string): string {
-  const missing: string[] = [];
+  const missing: Array<string> = [];
   let existing = resolve(path);
 
   while (!existsSync(existing)) {
     const parent = dirname(existing);
 
-    if (parent === existing) return resolve(path);
+    if (parent === existing) {
+      return resolve(path);
+    }
     missing.unshift(basename(existing));
     existing = parent;
   }
@@ -583,8 +617,10 @@ function validateOutputPath(
 }
 
 function isPlainObject<Value>(value: Value): value is Value & object {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
 
   return prototype === Object.prototype || prototype === null;
 }
@@ -595,7 +631,9 @@ async function resolveAppImport(
 ): Promise<string> {
   const direct = await context.resolve(app, undefined, { skipSelf: true });
 
-  if (direct) return direct.id;
+  if (direct) {
+    return direct.id;
+  }
 
   return app;
 }
@@ -622,20 +660,27 @@ function browserImport(id: string, root: string): string {
   // request forms before they are embedded in the development entry.
   const normalized = normalizePath(id);
 
-  if (normalized.startsWith("\0"))
+  if (normalized.startsWith("\0")) {
     return `${VITE_ID_PREFIX}${normalized.replace("\0", VITE_NULL_BYTE)}`;
+  }
 
-  if (normalized.startsWith("/@fs/") || normalized.startsWith(VITE_ID_PREFIX)) return normalized;
+  if (normalized.startsWith("/@fs/") || normalized.startsWith(VITE_ID_PREFIX)) {
+    return normalized;
+  }
 
   if (isAbsoluteFilePath(normalized)) {
     const relativePath = relativeToRoot(normalizePath(root), normalized);
 
-    if (relativePath !== undefined) return `/${relativePath}`;
+    if (relativePath !== undefined) {
+      return `/${relativePath}`;
+    }
 
     return `/@fs/${normalized.replace(/^\/+/, "")}`;
   }
 
-  if (normalized.startsWith("/") || normalized.includes(":")) return normalized;
+  if (normalized.startsWith("/") || normalized.includes(":")) {
+    return normalized;
+  }
 
   return `/${normalized}`;
 }
@@ -647,11 +692,14 @@ function isAbsoluteFilePath(path: string): boolean {
 function relativeToRoot(root: string, id: string): string | undefined {
   const path = WINDOWS_DRIVE_PATH.test(root) || WINDOWS_DRIVE_PATH.test(id) ? win32 : posix;
 
-  if (!path.isAbsolute(root) || !path.isAbsolute(id)) return undefined;
+  if (!path.isAbsolute(root) || !path.isAbsolute(id)) {
+    return undefined;
+  }
   const relativePath = normalizePath(path.relative(root, id));
 
-  if (path.isAbsolute(relativePath) || relativePath === ".." || relativePath.startsWith("../"))
+  if (path.isAbsolute(relativePath) || relativePath === ".." || relativePath.startsWith("../")) {
     return undefined;
+  }
 
   return relativePath;
 }
@@ -663,8 +711,7 @@ function isDevelopmentEntryRequest(id: string, devEntry: string): boolean {
 function runtimeSourcePath(module: "app-entry" | "build" | "dev"): string {
   // Direct TypeScript execution and the published JavaScript plugin resolve
   // different sibling extensions.
-  const sourcePath = fileURLToPath(import.meta.url);
-  const extension = sourcePath.endsWith(".ts") ? ".ts" : ".js";
+  const extension = import.meta.filename.endsWith(".ts") ? ".ts" : ".js";
 
-  return normalizePath(join(dirname(sourcePath), `${module}${extension}`));
+  return normalizePath(join(import.meta.dirname, `${module}${extension}`));
 }

@@ -6,8 +6,10 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
-import { build, createServer, normalizePath, type Plugin, type ViteDevServer } from "vite";
-import anywidgetBundle, { type AnyWidgetBundleOptions } from "../src/index";
+import { build, createServer, normalizePath } from "vite";
+import type { Plugin, ViteDevServer } from "vite";
+import anywidgetBundle from "../src/index";
+import type { AnyWidgetBundleOptions } from "../src/index";
 
 type BuiltWidgetDefinition = { initialize: Initialize; render: Render };
 
@@ -22,7 +24,7 @@ type Manifest = {
   modules: Record<string, string>;
 };
 
-const temporaryDirectories: string[] = [];
+const temporaryDirectories: Array<string> = [];
 
 afterEach(async () => {
   await Promise.all(
@@ -100,7 +102,7 @@ describe("anywidgetBundle", () => {
     const css = await readFile(join(fixture.outDir, manifest.style ?? "missing"), "utf8");
     expect(css).toContain("data:image/svg+xml");
 
-    const requests: { path?: unknown }[] = [];
+    const requests: Array<{ path?: unknown }> = [];
     const controller = new AbortController();
     const moduleUrl = `data:text/javascript;base64,${Buffer.from(entry).toString("base64")}#${Date.now()}`;
 
@@ -118,7 +120,9 @@ describe("anywidgetBundle", () => {
     await expect.poll(() => requests.find((request) => request.path)?.path).toBe(manifest.app);
     controller.abort();
 
-    if (isCallable(cleanup)) await cleanup();
+    if (isCallable(cleanup)) {
+      await cleanup();
+    }
   });
 
   test("derives a repeatable bundle id that covers lazy modules", async () => {
@@ -158,7 +162,7 @@ describe("anywidgetBundle", () => {
       });
       const manifest = await readManifest(fixture.outDir);
       const entry = await readFile(join(fixture.outDir, manifest.entry), "utf8");
-      const requests: { path?: unknown }[] = [];
+      const requests: Array<{ path?: unknown }> = [];
       const controller = new AbortController();
 
       const built: BuiltWidgetModule = await import(
@@ -201,7 +205,9 @@ describe("anywidgetBundle", () => {
                 handler(_options, bundle) {
                   const chunk = bundle[path];
 
-                  if (chunk?.type === "chunk") chunk.code = `/* late */ ${chunk.code}`;
+                  if (chunk?.type === "chunk") {
+                    chunk.code = `/* late */ ${chunk.code}`;
+                  }
                 },
               },
             },
@@ -251,7 +257,9 @@ describe("anywidgetBundle", () => {
     const modules = Object.keys(firstManifest.modules);
     const staleChunk = modules.find((path) => path !== firstManifest.app);
 
-    if (!staleChunk) throw new Error("Expected a split chunk in the first build.");
+    if (!staleChunk) {
+      throw new Error("Expected a split chunk in the first build.");
+    }
     expect((await stat(join(fixture.outDir, "widget.css"))).isFile()).toBe(true);
     expect((await stat(join(fixture.outDir, staleChunk))).isFile()).toBe(true);
 
@@ -279,10 +287,14 @@ describe("anywidgetBundle", () => {
         {
           name: "fixture-app",
           resolveId(id) {
-            if (id === app) return `\0${app}`;
+            if (id === app) {
+              return `\0${app}`;
+            }
           },
           load(id) {
-            if (id === `\0${app}`) return `export default { render() {} };`;
+            if (id === `\0${app}`) {
+              return `export default { render() {} };`;
+            }
           },
         },
         anywidgetBundle({ app, outDir: fixture.outDir }),
@@ -392,7 +404,9 @@ describe("anywidgetBundle", () => {
 
       const loaded = await server.ssrLoadModule(`${devEntry}?anywidget`);
 
-      if (!isBuiltWidgetModule(loaded)) throw new Error("Expected a generated widget module");
+      if (!isBuiltWidgetModule(loaded)) {
+        throw new Error("Expected a generated widget module");
+      }
 
       const definition = await loaded.default();
       const model = createModel(() => {});
@@ -485,7 +499,9 @@ describe("anywidgetBundle", () => {
     try {
       const resolvedApp = await server.pluginContainer.resolveId(app);
 
-      if (!resolvedApp) throw new Error(`Vite did not resolve ${app}.`);
+      if (!resolvedApp) {
+        throw new Error(`Vite did not resolve ${app}.`);
+      }
       const browserAppId = `/@fs/${normalizePath(resolvedApp.id).replace(/^\/+/, "")}`;
       const acceptedApp = await acceptedDevelopmentApp(server, devEntry);
       expect(acceptedApp.id).toBe(resolvedApp.id);
@@ -617,7 +633,9 @@ async function buildFixture(
 }
 
 async function readManifest(outDir: string): Promise<Manifest> {
-  return JSON.parse(await readFile(join(outDir, "anywidget.json"), "utf8"));
+  const manifest: Manifest = JSON.parse(await readFile(join(outDir, "anywidget.json"), "utf8"));
+
+  return manifest;
 }
 
 function createModel(send: (content: { path?: unknown }) => void): AnyModel {
@@ -660,14 +678,18 @@ function createHost(): Host {
 async function developmentImportSpecifiers(
   server: ViteDevServer,
   devEntry: string,
-): Promise<(string | undefined)[]> {
+): Promise<Array<string | undefined>> {
   const resolved = await server.pluginContainer.resolveId(`${devEntry}?anywidget`);
 
-  if (!resolved) throw new Error(`Vite did not resolve ${devEntry}.`);
+  if (!resolved) {
+    throw new Error(`Vite did not resolve ${devEntry}.`);
+  }
   const loaded = await server.pluginContainer.load(resolved.id);
   const source = isString(loaded) ? loaded : loaded?.code;
 
-  if (!isString(source)) throw new Error(`Vite did not load ${devEntry}.`);
+  if (!isString(source)) {
+    throw new Error(`Vite did not load ${devEntry}.`);
+  }
   await init;
 
   return parse(source)[0].map((record) => record.n);
@@ -677,11 +699,15 @@ async function acceptedDevelopmentApp(server: ViteDevServer, devEntry: string) {
   const url = `${devEntry}?anywidget`;
   const transformed = await server.transformRequest(url);
 
-  if (!transformed) throw new Error(`Vite did not transform ${devEntry}.`);
+  if (!transformed) {
+    throw new Error(`Vite did not transform ${devEntry}.`);
+  }
   const entryModule = await server.moduleGraph.getModuleByUrl(url);
   const [acceptedApp] = entryModule?.acceptedHmrDeps ?? [];
 
-  if (!acceptedApp) throw new Error(`Vite did not register an HMR dependency for ${devEntry}.`);
+  if (!acceptedApp) {
+    throw new Error(`Vite did not register an HMR dependency for ${devEntry}.`);
+  }
 
   if (!entryModule?.importedModules.has(acceptedApp)) {
     throw new Error(`The HMR dependency for ${devEntry} is not its imported app module.`);
@@ -694,10 +720,14 @@ function fixtureAppPlugin(specifier: string, id: string): Plugin {
   return {
     name: `fixture-app:${specifier}`,
     resolveId(source) {
-      if (source === specifier || source === id) return id;
+      if (source === specifier || source === id) {
+        return id;
+      }
     },
     load(resolvedId) {
-      if (resolvedId === id) return `export default { render() {} };`;
+      if (resolvedId === id) {
+        return `export default { render() {} };`;
+      }
     },
   };
 }

@@ -2,7 +2,7 @@ import type { AnyWidgetBundleApp } from "./types";
 
 export function isCallable<Value>(
   value: Value,
-): value is Extract<Value, (...args: never[]) => void> {
+): value is Extract<Value, (...args: Array<never>) => void> {
   return typeof value === "function";
 }
 
@@ -21,7 +21,9 @@ export function isCleanup(value: unknown): value is () => void | Promise<void> {
 export function isAppDefinition<ModelState extends Record<string, unknown>>(
   value: unknown,
 ): value is AnyWidgetBundleApp<ModelState> {
-  if (!isObject(value)) return false;
+  if (!isObject(value)) {
+    return false;
+  }
   const initialize = "initialize" in value ? value.initialize : undefined;
   const render = "render" in value ? value.render : undefined;
 

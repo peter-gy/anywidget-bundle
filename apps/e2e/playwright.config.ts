@@ -36,7 +36,7 @@ export default defineConfig({
       command: "node dev-server.mjs",
       url: "http://127.0.0.1:27355/@anywidget-bundle/entry",
       timeout: 30_000,
-      gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
+      gracefulShutdown: { signal: "SIGTERM", timeout: 5000 },
     },
   ],
 });

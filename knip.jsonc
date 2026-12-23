@@ -1,7 +1,5 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  // Vendored rules are maintained against their recorded upstream snapshot.
-  "ignore": ["tools/oxlint/anti-slop/**"],
   "workspaces": {
     ".": {
       // VitePress generates Vue imports from Markdown under the root docs directory.

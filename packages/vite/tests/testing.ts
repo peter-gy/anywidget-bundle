@@ -1,7 +1,21 @@
 import { isCallable, isString, isObject } from "../src/guards";
-import type { AnyModel, Experimental, Host, InitializeProps, RenderProps } from "@anywidget/types";
+import type {
+  AnyModel,
+  Experimental,
+  Host,
+  InitializeProps,
+  Render as AnyWidgetRender,
+  RenderProps,
+} from "@anywidget/types";
+import type { AnyWidgetBundleApp, AnyWidgetBundleInitialize } from "../src/types";
 
 export type TestState = { _source?: string };
+
+export type App = AnyWidgetBundleApp<TestState>;
+
+export type Initialize = AnyWidgetBundleInitialize<TestState>;
+
+export type Render = AnyWidgetRender<TestState>;
 
 export type ModuleValue =
   | string
@@ -44,7 +58,9 @@ export function createModel(initial: Partial<TestState>): AnyModel<TestState> {
     set(name, value) {
       state[name] = value;
 
-      for (const listener of listeners.get(`change:${name}`) ?? []) listener();
+      for (const listener of listeners.get(`change:${name}`) ?? []) {
+        listener();
+      }
     },
     save_changes() {},
     send() {},
@@ -54,13 +70,13 @@ export function createModel(initial: Partial<TestState>): AnyModel<TestState> {
       listeners.set(name, callbacks);
     },
     off(name?: string | null, callback?: MessageHandler | null) {
-      if (name == null) {
+      if (name === undefined || name === null) {
         listeners.clear();
 
         return;
       }
 
-      if (callback == null) {
+      if (callback === undefined || callback === null) {
         listeners.delete(name);
 
         return;
@@ -96,12 +112,12 @@ export function respondingModel(
   options: {
     delays?: Readonly<Record<string, number>>;
     respond?: boolean | ((path: string | null) => boolean);
-    buffers?: DataView[];
+    buffers?: Array<DataView>;
     responsePath?: string;
   } = {},
 ) {
   const listeners = new Set<MessageHandler>();
-  const requested: string[] = [];
+  const requested: Array<string> = [];
   let probes = 0;
   let inFlight = 0;
   let maxInFlight = 0;
@@ -109,24 +125,38 @@ export function respondingModel(
   const model: AnyModel<TestState> = {
     ...createModel({}),
     on(name: string, callback: MessageHandler) {
-      if (name === "msg:custom") listeners.add(callback);
+      if (name === "msg:custom") {
+        listeners.add(callback);
+      }
     },
     off(name?: string | null, callback?: MessageHandler | null) {
-      if (name !== "msg:custom") return;
+      if (name !== "msg:custom") {
+        return;
+      }
 
-      if (callback) listeners.delete(callback);
-      else listeners.clear();
+      if (callback) {
+        listeners.delete(callback);
+      } else {
+        listeners.clear();
+      }
     },
     send(content) {
-      if (!isRequest(content)) return;
+      if (!isRequest(content)) {
+        return;
+      }
       const { id, path } = content;
 
-      if (path === null) probes += 1;
-      else requested.push(path);
+      if (path === null) {
+        probes += 1;
+      } else {
+        requested.push(path);
+      }
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
 
-      if (isCallable(options.respond) ? !options.respond(path) : options.respond === false) return;
+      if (isCallable(options.respond) ? !options.respond(path) : options.respond === false) {
+        return;
+      }
       globalThis.setTimeout(
         () => {
           inFlight -= 1;
@@ -171,8 +201,10 @@ export function respondingModel(
     },
   };
 
-  function emit(message: ModuleResponse, buffers: DataView[]) {
-    for (const listener of listeners) listener(message, buffers);
+  function emit(message: ModuleResponse, buffers: Array<DataView>) {
+    for (const listener of listeners) {
+      listener(message, buffers);
+    }
   }
 
   return {
@@ -197,7 +229,9 @@ export function sourceBuffer(source: string): DataView {
 }
 
 function isRequest(value: unknown): value is { id: string; path: string | null } {
-  if (value === null || !isObject(value)) return false;
+  if (value === null || !isObject(value)) {
+    return false;
+  }
 
   return (
     "type" in value &&
