@@ -12,7 +12,9 @@ const createApp = (instance) => ({
 
     if (model.get("fault") === "stall") {
       globalThis.bundleStalled = true;
-      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      await new Promise((resolve) => {
+        signal.addEventListener("abort", resolve, { once: true });
+      });
 
       return () => globalThis.bundleEvents.push(`${name}:cleanup`);
     }
@@ -21,10 +23,14 @@ const createApp = (instance) => ({
       once: true,
     });
 
-    if (model.get("fault") === "initialize") throw new RangeError("fixture initialization failed");
+    if (model.get("fault") === "initialize") {
+      throw new RangeError("fixture initialization failed");
+    }
     await new Promise((resolve) => {
       const reply = (message) => {
-        if (message.type !== "fixture:pong") return;
+        if (message.type !== "fixture:pong") {
+          return;
+        }
         model.off("msg:custom", reply);
         resolve();
       };
@@ -38,7 +44,9 @@ const createApp = (instance) => ({
     return () => globalThis.bundleEvents.push(`${name}:cleanup`);
   },
   render({ model, el, signal }) {
-    if (model.get("fault") === "render") throw new Error("fixture render failed");
+    if (model.get("fault") === "render") {
+      throw new Error("fixture render failed");
+    }
     const root = document.createElement("section");
     root.className = "bundle-fixture";
     root.dataset.token = token.id;
@@ -50,14 +58,12 @@ const createApp = (instance) => ({
     label.textContent = `${model.get("label")}: ready`;
     const button = document.createElement("button");
     button.textContent = "Load lazy module";
-    button.addEventListener(
-      "click",
-      async () => {
-        const lazy = await import("./lazy.js");
-        button.textContent = `shared identity: ${lazy.token === token}`;
-      },
-      { signal },
-    );
+    const loadLazy = async () => {
+      const lazy = await import("./lazy.js");
+      button.textContent = `shared identity: ${lazy.token === token}`;
+    };
+
+    button.addEventListener("click", () => void loadLazy(), { signal });
     root.append(label, button);
     el.replaceChildren(root);
     signal.addEventListener("abort", () => root.remove(), { once: true });

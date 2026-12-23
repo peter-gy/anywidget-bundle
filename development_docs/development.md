@@ -2,7 +2,7 @@
 
 Install locked dependencies:
 
-Use uv 0.12.14 or newer. Dependency resolution waits two days after publication in both pnpm and uv. The workspace records an exact exception for the requested Vite+ 0.3.2 release and its native packages.
+Use uv 0.12.14 or newer. Dependency resolution waits two days after publication in both pnpm and uv.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -19,7 +19,7 @@ make check test build
 The Makefile exposes these workspace targets:
 
 - `make build` builds the npm package, wheel, source distribution, and documentation site.
-- `make check` runs formatting, Oxlint with all generic anti-slop rules, Knip, and type checks across both languages.
+- `make check` runs formatting, Oxlint with the Cloudflare preset, Knip, and type checks across both languages.
 - `make format` formats JavaScript and Python sources.
 - `make test` runs Vitest, pytest, and the packed-package browser suite.
 - `make e2e` builds and installs the npm tarball and Python wheels, then runs JupyterLab and marimo browser checks.
@@ -48,6 +48,6 @@ Build output belongs under `dist` and package-local VitePress output. These path
 
 ## Code analysis
 
-`tools/oxlint/anti-slop` contains the vendored Oxlint plugin. Its `UPSTREAM.md` records the source commit and configuration. Vite+ applies the generic rules to owned source and tests, with runtime type checks confined to explicit type guards. The vendored tree keeps its upstream formatting and licenses.
+The root `vite.config.ts` extends [`@cloudflare/oxlint-config`](https://github.com/cloudflare/oxlint-config), a shared rule set for [Oxlint](https://oxc.rs/docs/guide/usage/linter), and adds Oxlint's `correctness` and `perf` categories. Lint findings and TypeScript errors both fail `make check`. Scope a rule exception to the files that need it with an entry in `lint.overrides`, and state the reason in a comment.
 
-Run `pnpm check:knip` to check unused files, dependencies, exports, and configuration hints. `knip.jsonc` records Vite's dynamically resolved build roots and the browser fixture entry points. The `uv` executable is supplied by the Python toolchain. Vendored rule internals are excluded from unused-code findings.
+Run `pnpm check:knip` to check unused files, dependencies, exports, and configuration hints. `knip.jsonc` records Vite's dynamically resolved build roots and the browser fixture entry points. The `uv` executable is supplied by the Python toolchain.

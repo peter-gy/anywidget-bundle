@@ -14,7 +14,7 @@ describe("bundle module loader", () => {
       ]),
     );
 
-    const create = vi.fn((source: string, path: string) =>
+    const create = vi.fn<(source: string, path: string) => string>((source, path) =>
       dataModuleUrl(source, `evaluation-${path}`),
     );
 
@@ -22,7 +22,7 @@ describe("bundle module loader", () => {
       createModuleUrl: create,
     });
 
-    const first = await loader.import("chunks/app.js").catch((cause: unknown) => cause);
+    const first = await loader.import("chunks/app.js").catch((error: unknown) => error);
     await expect(loader.import("chunks/app.js")).rejects.toBe(first);
     expect(first).toBeInstanceOf(Error);
     expect(create).toHaveBeenCalledTimes(2);
@@ -31,16 +31,22 @@ describe("bundle module loader", () => {
 
   test("requests sibling sources concurrently while preserving a shared dependency", async () => {
     const waiting = new Map<string, (source: string) => void>();
-    const requested: string[] = [];
+    const requested: Array<string> = [];
 
     const read = (path: string): Promise<string> => {
       requested.push(path);
 
-      if (path === "chunks/app.js") return Promise.resolve('import "./a.js"; import "./b.js";');
+      if (path === "chunks/app.js") {
+        return Promise.resolve('import "./a.js"; import "./b.js";');
+      }
 
-      if (path === "chunks/shared.js") return Promise.resolve("export const value = {};");
+      if (path === "chunks/shared.js") {
+        return Promise.resolve("export const value = {};");
+      }
 
-      return new Promise((resolve) => waiting.set(path, resolve));
+      return new Promise((resolve) => {
+        waiting.set(path, resolve);
+      });
     };
 
     const loader = createModuleLoader("test", read, {
@@ -50,7 +56,9 @@ describe("bundle module loader", () => {
     const loaded = loader.import("chunks/app.js");
     await vi.waitFor(() => expect([...waiting.keys()]).toEqual(["chunks/a.js", "chunks/b.js"]));
 
-    for (const resolve of waiting.values()) resolve('import "./shared.js";');
+    for (const resolve of waiting.values()) {
+      resolve('import "./shared.js";');
+    }
     await loaded;
     expect(requested.filter((path) => path === "chunks/shared.js")).toHaveLength(1);
   });
@@ -117,13 +125,13 @@ describe("bundle module loader", () => {
       ]),
     );
 
-    const created: string[] = [];
-    const revoked: string[] = [];
+    const created: Array<string> = [];
+    const revoked: Array<string> = [];
     const originalCreate = URL.createObjectURL.bind(URL);
     const originalRevoke = URL.revokeObjectURL.bind(URL);
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
-      value: vi.fn(() => {
+      value: vi.fn<() => string>(() => {
         const url = `blob:module-${created.length}`;
         created.push(url);
 
@@ -132,7 +140,7 @@ describe("bundle module loader", () => {
     });
     Object.defineProperty(URL, "revokeObjectURL", {
       configurable: true,
-      value: vi.fn((url: string) => revoked.push(url)),
+      value: vi.fn<(url: string) => void>((url) => revoked.push(url)),
     });
 
     try {
@@ -160,8 +168,8 @@ describe("bundle module loader", () => {
       ]),
     );
 
-    const created: string[] = [];
-    const revoked: string[] = [];
+    const created: Array<string> = [];
+    const revoked: Array<string> = [];
 
     const loader = createModuleLoader("test", source.read, {
       createModuleUrl(_source, path) {
@@ -184,14 +192,16 @@ describe("bundle module loader", () => {
 
   test("requests preloaded dependencies together with their importer", async () => {
     const waiting = new Map<string, (source: string) => void>();
-    const requested: string[] = [];
+    const requested: Array<string> = [];
 
     const loader = createModuleLoader(
       "test",
       (path) => {
         requested.push(path);
 
-        return new Promise((resolve) => waiting.set(path, resolve));
+        return new Promise((resolve) => {
+          waiting.set(path, resolve);
+        });
       },
       { createModuleUrl: (source, path) => dataModuleUrl(source, `preload-${path}`) },
     );
@@ -262,10 +272,10 @@ function load(read: (path: string) => Promise<string>, scope: string): Promise<o
   }).import("chunks/app.js");
 }
 
-type TestModuleReader = { read(path: string): Promise<string>; requested: string[] };
+type TestModuleReader = { read(path: string): Promise<string>; requested: Array<string> };
 
 function moduleReader(modules: ReadonlyMap<string, ModuleValue>): TestModuleReader {
-  const requested: string[] = [];
+  const requested: Array<string> = [];
 
   return {
     requested,

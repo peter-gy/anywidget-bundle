@@ -1,4 +1,5 @@
-import { init, parse, type ImportSpecifier } from "es-module-lexer/minimal";
+import { init, parse } from "es-module-lexer/minimal";
+import type { ImportSpecifier } from "es-module-lexer/minimal";
 
 import { isJavaScriptArtifactPath } from "./artifact-path";
 import { bundleGraphExpression } from "./registry";
@@ -21,7 +22,7 @@ type ModuleLoaderState = {
 
 type ParsedModule = {
   source: string;
-  imports: readonly ImportSpecifier[];
+  imports: ReadonlyArray<ImportSpecifier>;
 };
 
 type Replacement = {
@@ -38,8 +39,8 @@ export type ModuleLoaderOptions = {
 
 export type ModuleLoader = {
   /** Loads a module. `preload` names static dependencies to request with it. */
-  import(path: string, preload?: readonly string[]): Promise<object>;
-  dispose(): void;
+  import: (path: string, preload?: ReadonlyArray<string>) => Promise<object>;
+  dispose: () => void;
 };
 
 export function createModuleLoader(
@@ -62,7 +63,9 @@ export function createModuleLoader(
     dispose() {
       state.disposed = true;
 
-      for (const url of state.urls.values()) revokeUrl(state, url);
+      for (const url of state.urls.values()) {
+        revokeUrl(state, url);
+      }
       state.urls.clear();
       state.sources.clear();
       state.modules.clear();
@@ -73,12 +76,14 @@ export function createModuleLoader(
 async function importModule(
   state: ModuleLoaderState,
   path: string,
-  preload: readonly string[],
+  preload: ReadonlyArray<string>,
 ): Promise<object> {
   const modulePath = normalizeModulePath(path);
   const existing = state.modules.get(modulePath);
 
-  if (existing) return existing;
+  if (existing) {
+    return existing;
+  }
   const next = loadModule(state, modulePath, preload);
   state.modules.set(modulePath, next);
 
@@ -88,7 +93,7 @@ async function importModule(
 async function loadModule(
   state: ModuleLoaderState,
   path: string,
-  preload: readonly string[],
+  preload: ReadonlyArray<string>,
 ): Promise<object> {
   try {
     const closure = new Map<string, ParsedModule>();
@@ -115,10 +120,14 @@ async function readClosure(
   path: string,
   closure: Map<string, ParsedModule>,
 ): Promise<void> {
-  if (state.urls.has(path)) return;
+  if (state.urls.has(path)) {
+    return;
+  }
   const parsed = await readParsedModule(state, path);
 
-  if (closure.has(path)) return;
+  if (closure.has(path)) {
+    return;
+  }
   closure.set(path, parsed);
   await Promise.all(
     parsed.imports.map(async (record) => {
@@ -133,11 +142,13 @@ function createModuleUrl(
   state: ModuleLoaderState,
   path: string,
   closure: ReadonlyMap<string, ParsedModule>,
-  ancestors: readonly string[],
+  ancestors: ReadonlyArray<string>,
 ): string {
   const existing = state.urls.get(path);
 
-  if (existing) return existing;
+  if (existing) {
+    return existing;
+  }
 
   if (ancestors.includes(path)) {
     throw new Error(`Static anywidget bundle import cycle: ${[...ancestors, path].join(" -> ")}`);
@@ -145,7 +156,9 @@ function createModuleUrl(
 
   const parsed = closure.get(path);
 
-  if (!parsed || state.disposed) throw new Error(`Could not resolve bundle module ${path}.`);
+  if (!parsed || state.disposed) {
+    throw new Error(`Could not resolve bundle module ${path}.`);
+  }
   // Blob source needs concrete URLs for static dependencies before its own URL
   // can be created. This dependency-first order also makes static cycles invalid.
   const nextAncestors = [...ancestors, path];
@@ -165,7 +178,9 @@ function createModuleUrl(
 async function readParsedModule(state: ModuleLoaderState, path: string): Promise<ParsedModule> {
   const existing = state.sources.get(path);
 
-  if (existing) return existing;
+  if (existing) {
+    return existing;
+  }
 
   const next = state.read(path).then(async (source) => {
     await init;
@@ -180,26 +195,34 @@ async function readParsedModule(state: ModuleLoaderState, path: string): Promise
   try {
     return await next;
   } catch (error) {
-    if (state.sources.get(path) === next) state.sources.delete(path);
+    if (state.sources.get(path) === next) {
+      state.sources.delete(path);
+    }
     throw error;
   }
 }
 
-function validateImports(path: string, imports: readonly ImportSpecifier[]): void {
+function validateImports(path: string, imports: ReadonlyArray<ImportSpecifier>): void {
   for (const record of imports) {
-    if (record.t === IMPORT_META) continue;
+    if (record.t === IMPORT_META) {
+      continue;
+    }
 
     if (record.t !== STATIC_IMPORT && record.t !== DYNAMIC_IMPORT) {
       throw new Error(`Unsupported import syntax in anywidget bundle module ${path}.`);
     }
 
-    if (record.t === DYNAMIC_IMPORT && record.n === undefined) continue;
+    if (record.t === DYNAMIC_IMPORT && record.n === undefined) {
+      continue;
+    }
 
     if (record.n === undefined || (!isRelativeImport(record.n) && !isUrlImport(record.n))) {
       throw new Error(`Unsupported import in anywidget bundle module ${path}.`);
     }
 
-    if (isRelativeImport(record.n)) resolveRelativePath(path, record.n);
+    if (isRelativeImport(record.n)) {
+      resolveRelativePath(path, record.n);
+    }
   }
 }
 
@@ -211,12 +234,16 @@ function rewriteImports(
 ): string {
   // Literal relative dynamic imports re-enter this graph. URL and computed
   // dynamic imports remain native browser imports.
-  const replacements: Replacement[] = [];
+  const replacements: Array<Replacement> = [];
 
   for (const record of parsed.imports) {
-    if (record.t === IMPORT_META) continue;
+    if (record.t === IMPORT_META) {
+      continue;
+    }
 
-    if (record.n === undefined || !isRelativeImport(record.n)) continue;
+    if (record.n === undefined || !isRelativeImport(record.n)) {
+      continue;
+    }
     const dependencyPath = importPath(path, record);
 
     if (isStaticImport(record)) {
@@ -233,7 +260,7 @@ function rewriteImports(
   return applyReplacements(parsed.source, replacements);
 }
 
-function applyReplacements(source: string, replacements: readonly Replacement[]): string {
+function applyReplacements(source: string, replacements: ReadonlyArray<Replacement>): string {
   let result = source;
 
   // Apply edits right to left so earlier lexer offsets remain valid.
@@ -265,10 +292,12 @@ function isUrlImport(specifier: string): boolean {
 }
 
 function resolveRelativePath(path: string, specifier: string): string {
-  const parts: string[] = [];
+  const parts: Array<string> = [];
 
   for (const part of [...path.split("/").slice(0, -1), ...specifier.split("/")]) {
-    if (!part || part === ".") continue;
+    if (!part || part === ".") {
+      continue;
+    }
 
     if (part === "..") {
       if (parts.length === 0) {
@@ -299,10 +328,13 @@ function createUrl(state: ModuleLoaderState, source: string, path: string): stri
 }
 
 function revokeUrl(state: ModuleLoaderState, url: string): void {
-  if (state.options.revokeModuleUrl) state.options.revokeModuleUrl(url);
-  else URL.revokeObjectURL(url);
+  if (state.options.revokeModuleUrl) {
+    state.options.revokeModuleUrl(url);
+  } else {
+    URL.revokeObjectURL(url);
+  }
 }
 
-async function importModuleUrl(url: string): Promise<object> {
-  return await import(/* @vite-ignore */ url);
+function importModuleUrl(url: string): Promise<object> {
+  return import(/* @vite-ignore */ url);
 }

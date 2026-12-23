@@ -97,7 +97,7 @@ describe("anywidgetBundle output paths", () => {
       overrides: { output: { entry: "😀.js" } },
       message: "output.entry",
     },
-  ] satisfies InvalidOptionsCase[])("rejects $label", expectInvalidOptions);
+  ] satisfies Array<InvalidOptionsCase>)("rejects $label", expectInvalidOptions);
 
   test.each([
     {
@@ -110,7 +110,7 @@ describe("anywidgetBundle output paths", () => {
       overrides: { output: { entry: "bundle.js", style: "bundle.js/widget.css" } },
       message: "must not collide",
     },
-  ] satisfies InvalidOptionsCase[])("rejects $label", expectInvalidOptions);
+  ] satisfies Array<InvalidOptionsCase>)("rejects $label", expectInvalidOptions);
 
   test("accepts the portable ASCII segment alphabet", () => {
     expect(() =>

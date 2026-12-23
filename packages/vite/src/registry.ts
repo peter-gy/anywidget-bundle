@@ -1,10 +1,10 @@
 import type { ModuleLoader } from "./module-loader";
-import type { ModuleReader } from "./protocol";
+import type { ModuleTransport } from "./module-transport";
 
 export type BundleGraph = {
   /** Resolves with the evaluated app module. */
   app(): Promise<object>;
-  attach(reader: ModuleReader): () => void;
+  attach: ModuleTransport["attach"];
   import: ModuleLoader["import"];
 };
 

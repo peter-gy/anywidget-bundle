@@ -3,10 +3,12 @@ import type { AnyModel } from "@anywidget/types";
 import type { AnyWidgetBundleAppModule } from "./types";
 
 import { abortError, untilAborted } from "./abort";
-import { createModuleLoader, type ModuleLoaderOptions } from "./module-loader";
+import { createModuleLoader } from "./module-loader";
+import type { ModuleLoaderOptions } from "./module-loader";
 import { createModuleTransport } from "./module-transport";
 import { createModuleReader } from "./protocol";
-import { bundleGraphs, type BundleGraph } from "./registry";
+import { bundleGraphs } from "./registry";
+import type { BundleGraph } from "./registry";
 import { isAppDefinition } from "./guards";
 
 export type AnyWidgetBundleReference = {
@@ -14,7 +16,7 @@ export type AnyWidgetBundleReference = {
   id: string;
   app: string;
   /** Static dependencies of the app, requested together with it. */
-  preload: readonly string[];
+  preload: ReadonlyArray<string>;
 };
 
 export async function loadAnyWidgetBundleApp<ModelState extends Record<string, unknown>>(
@@ -23,7 +25,9 @@ export async function loadAnyWidgetBundleApp<ModelState extends Record<string, u
   signal: AbortSignal,
   options: ModuleLoaderOptions = {},
 ): Promise<AnyWidgetBundleAppModule<ModelState>> {
-  if (signal.aborted) throw abortError();
+  if (signal.aborted) {
+    throw abortError();
+  }
   const graph = bundleGraphs().get(bundle.id) ?? createBundleGraph(bundle, options);
   const detach = graph.attach(createModuleReader(model, signal));
   signal.addEventListener("abort", detach, { once: true });
@@ -36,8 +40,9 @@ export async function loadAnyWidgetBundleApp<ModelState extends Record<string, u
     throw error;
   }
 
-  if (!("default" in module))
+  if (!("default" in module)) {
     throw new Error("Anywidget bundle app module must have a default export.");
+  }
   const app = module.default;
 
   if (!isAppModule<ModelState>(app)) {
@@ -63,7 +68,9 @@ function createBundleGraph(
       return await loader.import(bundle.app, bundle.preload);
     } catch (error) {
       // No model uses a graph whose app failed. The next model starts over.
-      if (graphs.get(bundle.id) === graph) graphs.delete(bundle.id);
+      if (graphs.get(bundle.id) === graph) {
+        graphs.delete(bundle.id);
+      }
       loader.dispose();
       throw error;
     }

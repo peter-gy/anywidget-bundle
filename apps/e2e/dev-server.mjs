@@ -11,13 +11,16 @@ const server = await createServer({
   root,
   define: { BUNDLE_FIXTURE_VARIANT: JSON.stringify("development") },
   plugins: [anywidgetBundle({ app: "./app.js", outDir: "src/e2e_widget/static" })],
-  server: { host: "127.0.0.1", port: 27355, strictPort: true, cors: true },
+  server: { host: "127.0.0.1", port: 27_355, strictPort: true, cors: true },
 });
 
 await server.listen();
 
-for (const signal of ["SIGTERM", "SIGINT"])
-  process.on(signal, async () => {
-    await server.close();
-    process.exit();
-  });
+const stop = async () => {
+  await server.close();
+  process.exit();
+};
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => void stop());
+}

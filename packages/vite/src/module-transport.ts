@@ -1,14 +1,15 @@
 import { isAbortError } from "./abort";
-import { BundleModuleRequestError, type ModuleReader } from "./protocol";
+import { BundleModuleRequestError } from "./protocol";
+import type { ModuleReader } from "./protocol";
 
-const QUIET_MS = 1_000;
+const QUIET_MS = 1000;
 
 const TIMEOUT_MS = 30_000;
 
 export type ModuleTransport = {
   /** Lends a model's channel until the returned function runs. */
-  attach(reader: ModuleReader): () => void;
-  read(path: string): Promise<string>;
+  attach: (reader: ModuleReader) => () => void;
+  read: (path: string) => Promise<string>;
 };
 
 type ReaderPool = {
@@ -28,7 +29,9 @@ export function createModuleTransport(): ModuleTransport {
     attach(reader) {
       pool.readers.add(reader);
 
-      for (const resume of pool.parked) resume();
+      for (const resume of pool.parked) {
+        resume();
+      }
 
       return () => {
         pool.readers.delete(reader);
@@ -40,6 +43,12 @@ export function createModuleTransport(): ModuleTransport {
 }
 
 function readThroughAny({ readers, parked }: ReaderPool, path: string): Promise<string> {
+  const touch = (reader: ModuleReader) => {
+    if (readers.delete(reader)) {
+      readers.add(reader);
+    }
+  };
+
   return new Promise((resolve, reject) => {
     const settled = new AbortController();
     const requested = new Set<ModuleReader>();
@@ -55,14 +64,12 @@ function readThroughAny({ readers, parked }: ReaderPool, path: string): Promise<
     };
 
     const settle = (complete: () => void) => {
-      if (settled.signal.aborted) return;
+      if (settled.signal.aborted) {
+        return;
+      }
       stopWatching();
       settled.abort();
       complete();
-    };
-
-    const touch = (reader: ModuleReader) => {
-      if (readers.delete(reader)) readers.add(reader);
     };
 
     const request = (reader: ModuleReader) => {
@@ -76,13 +83,17 @@ function readThroughAny({ readers, parked }: ReaderPool, path: string): Promise<
           touch(reader);
           settle(() => resolve(source));
         },
-        (error) => {
+        (error: unknown) => {
           outstanding -= 1;
 
           // Disposal says nothing about the bundle, so keep a real failure.
-          if (!isAbortError(error)) failure = error;
+          if (!isAbortError(error)) {
+            failure = error;
+          }
 
-          if (outstanding === 0 && !settled.signal.aborted) requestNext();
+          if (outstanding === 0 && !settled.signal.aborted) {
+            requestNext();
+          }
         },
       );
     };
@@ -90,9 +101,11 @@ function readThroughAny({ readers, parked }: ReaderPool, path: string): Promise<
     const requestNext = () => {
       const reader = [...readers].reverse().find((candidate) => !requested.has(candidate));
 
-      if (reader) request(reader);
-      else if (failure !== undefined) settle(() => reject(failure));
-      else {
+      if (reader) {
+        request(reader);
+      } else if (failure !== undefined) {
+        settle(() => reject(failure));
+      } else {
         // Rejecting here would reach app code that outlives these models. An app
         // that keeps its import promise would then fail for every later model.
         stopWatching();
@@ -116,7 +129,9 @@ function readThroughAny({ readers, parked }: ReaderPool, path: string): Promise<
         () => {
           touch(reader);
 
-          if (round === probed && !settled.signal.aborted) request(reader);
+          if (round === probed && !settled.signal.aborted) {
+            request(reader);
+          }
         },
         () => undefined,
       );
@@ -126,10 +141,14 @@ function readThroughAny({ readers, parked }: ReaderPool, path: string): Promise<
       quietMs += QUIET_MS;
 
       for (const reader of readers) {
-        if (!requested.has(reader) && !probed.has(reader)) probe(reader);
+        if (!requested.has(reader) && !probed.has(reader)) {
+          probe(reader);
+        }
       }
 
-      if (quietMs >= TIMEOUT_MS) settle(() => reject(failure ?? timeoutError(path)));
+      if (quietMs >= TIMEOUT_MS) {
+        settle(() => reject(failure ?? timeoutError(path)));
+      }
     };
 
     requestNext();

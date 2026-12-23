@@ -1,10 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 const APP = "http://127.0.0.1:27356";
 
-type Traffic = { bytes: number; requests: string[] };
+type Traffic = { bytes: number; requests: Array<string> };
 
-type Report = { first: Traffic; others: Traffic; second_build: Traffic; states: string[] };
+type Report = { first: Traffic; others: Traffic; second_build: Traffic; states: Array<string> };
 
 async function openApp(page: Page, views: number) {
   let received = 0;
@@ -25,7 +26,9 @@ async function report(page: Page): Promise<Report> {
   const output = page.getByText(/^REPORT \{/);
   await expect(output).toBeVisible();
 
-  return JSON.parse((await output.innerText()).slice("REPORT ".length));
+  const traffic: Report = JSON.parse((await output.innerText()).slice("REPORT ".length));
+
+  return traffic;
 }
 
 function fixture(page: Page, label: string) {
@@ -62,7 +65,7 @@ test("8 marimo views transfer the modules of one", async ({ browser }, info) => 
 });
 
 test("marimo models share one graph across a cell that runs again", async ({ page }) => {
-  const errors: Error[] = [];
+  const errors: Array<Error> = [];
   page.on("pageerror", (error) => errors.push(error));
   await page.goto(`${APP}/?views=3&staged`);
   await expect(fixture(page, "first-0")).toBeVisible();

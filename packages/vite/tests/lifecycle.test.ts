@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { createAnyWidgetBundleEntry } from "../src/entry";
 import { createAnyWidgetBundleDevelopmentEntry } from "../src/dev";
 import type { AnyWidgetBundleAppModule } from "../src/types";
-import { createModel, initializeProps, renderProps, type TestState } from "./testing";
+import { createModel, initializeProps, renderProps } from "./testing";
+import type { Initialize, TestState } from "./testing";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -39,14 +40,16 @@ describe.each(["production", "development"] as const)("%s lifecycle", (mode) => 
     await app.render?.(renderProps(model, el, props.signal));
     expect(el.textContent).toBe("ready");
 
-    if (isCallable(cleanup)) await cleanup();
+    if (isCallable(cleanup)) {
+      await cleanup();
+    }
   });
 
   test("reports initialization failure without a view and aborts its resources", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const model = createModel({});
     const send = vi.spyOn(model, "send");
-    const released = vi.fn();
+    const released = vi.fn<() => void>();
     const failure = new RangeError("invalid model");
 
     const widget = entry({
@@ -75,19 +78,23 @@ describe.each(["production", "development"] as const)("%s lifecycle", (mode) => 
       app.render?.(renderProps(model, document.createElement("div"), props.signal)),
     ).rejects.toBe(failure);
 
-    if (isCallable(cleanup)) await cleanup();
+    if (isCallable(cleanup)) {
+      await cleanup();
+    }
     expect(released).toHaveBeenCalledOnce();
   });
 
   test("aborts a failed render while preserving another view", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const released = vi.fn();
+    const released = vi.fn<() => void>();
 
     const widget = entry({
       render({ el, signal }) {
         signal.addEventListener("abort", released, { once: true });
 
-        if (el.dataset.fail) throw new Error("view failed");
+        if (el.dataset.fail) {
+          throw new Error("view failed");
+        }
         el.textContent = "live";
       },
     });
@@ -104,7 +111,9 @@ describe.each(["production", "development"] as const)("%s lifecycle", (mode) => 
     expect(released).toHaveBeenCalledOnce();
     expect(live.textContent).toBe("live");
 
-    if (isCallable(cleanup)) await cleanup();
+    if (isCallable(cleanup)) {
+      await cleanup();
+    }
     expect(released).toHaveBeenCalledTimes(2);
   });
 });
@@ -116,14 +125,14 @@ test("hot updates cancel pending initialization and finish late cleanup before r
     started = resolve;
   });
 
-  const events: string[] = [];
+  const events: Array<string> = [];
 
   const entry = createAnyWidgetBundleDevelopmentEntry<TestState>({
     async initialize({ signal }) {
       started();
-      await new Promise<void>((resolve) =>
-        signal.addEventListener("abort", () => resolve(), { once: true }),
-      );
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
 
       return () => {
         events.push("cleanup");
@@ -137,7 +146,7 @@ test("hot updates cancel pending initialization and finish late cleanup before r
   const el = document.createElement("div");
   const rendering = app.render?.(renderProps(model, el, new AbortController().signal));
   await pending;
-  const skipped = vi.fn();
+  const skipped = vi.fn<Initialize>();
   const first = entry.update({ initialize: skipped });
 
   const latest = entry.update({

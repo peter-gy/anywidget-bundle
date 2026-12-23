@@ -1,14 +1,15 @@
 declare global {
   interface Window {
     bundleUrls: Set<string>;
-    bundleEvents: string[];
+    bundleEvents: Array<string>;
     bundleStalled?: boolean;
   }
 }
 
-type Traffic = { bytes: number; requests: string[] };
+type Traffic = { bytes: number; requests: Array<string> };
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 
 async function openNotebook(page: Page, name: string) {
@@ -43,7 +44,7 @@ async function shutdown(page: Page) {
 }
 
 test("models of one build share a module graph that outlives them", async ({ page }, info) => {
-  const errors: Error[] = [];
+  const errors: Array<Error> = [];
   page.on("pageerror", (error) => errors.push(error));
   await openNotebook(page, "production");
   await page.evaluate(() => {
@@ -54,7 +55,9 @@ test("models of one build share a module graph that outlives them", async ({ pag
     URL.createObjectURL = (blob) => {
       const url = originalCreate(blob);
 
-      if (blob instanceof Blob && blob.type === "text/javascript") active.add(url);
+      if ("type" in blob && blob.type === "text/javascript") {
+        active.add(url);
+      }
 
       return url;
     };
@@ -190,7 +193,7 @@ test("Python receives original failures before the app diagnostic layer exists",
 test("Vite initialization receives Python replies and hot replacement cancels a stalled generation", async ({
   page,
 }) => {
-  const errors: Error[] = [];
+  const errors: Array<Error> = [];
   page.on("pageerror", (error) => errors.push(error));
   const appPath = new URL("../../dist/e2e/consumer/app.js", import.meta.url);
   const source = await readFile(appPath, "utf8");

@@ -3,12 +3,10 @@ import type { AnyModel } from "@anywidget/types";
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
-import {
-  loadAnyWidgetBundleApp,
-  type AnyWidgetBundleApp,
-  type AnyWidgetBundleAppModule,
-} from "../src/runtime";
-import { renderProps, respondingModel, type ModuleValue, type TestState } from "./testing";
+import { loadAnyWidgetBundleApp } from "../src/runtime";
+import type { AnyWidgetBundleApp, AnyWidgetBundleAppModule } from "../src/runtime";
+import { renderProps, respondingModel } from "./testing";
+import type { ModuleValue, TestState } from "./testing";
 
 const APP = "chunks/app.js";
 
@@ -30,7 +28,7 @@ const LAZY = new Map([
   ["chunks/lazy.js", 'export { token } from "./shared.js";'],
 ]);
 
-const controllers: AbortController[] = [];
+const controllers: Array<AbortController> = [];
 
 let bundleId = 0;
 
@@ -41,7 +39,9 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 
-  for (const controller of controllers.splice(0)) controller.abort();
+  for (const controller of controllers.splice(0)) {
+    controller.abort();
+  }
 });
 
 describe("anywidget bundle runtime", () => {
@@ -197,7 +197,9 @@ describe("anywidget bundle runtime", () => {
     await vi.waitFor(() => expect(first.requested).toContain("chunks/lazy.js"));
     controller.abort();
     // The request notices the disposal before another model exists.
-    await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      globalThis.setTimeout(resolve, 0);
+    });
 
     expect(await rendered(await loadApp(second.model), second.model)).toBe("loaded");
     expect(await pending).toBe("loaded");
@@ -267,7 +269,7 @@ describe("anywidget bundle runtime", () => {
     await settled(loadApp(dead.model));
 
     const text = rendered(app, live.model);
-    await vi.advanceTimersByTimeAsync(1_100);
+    await vi.advanceTimersByTimeAsync(1100);
 
     expect(await text).toBe("true");
     expect(dead.requested).toEqual(["chunks/lazy.js"]);
@@ -294,7 +296,7 @@ describe("anywidget bundle runtime", () => {
     const dead = respondingModel(modules, { respond: false });
     await settled(loadApp(dead.model));
     const first = rendered(app, live.model);
-    await vi.advanceTimersByTimeAsync(1_100);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(await first).toBe("a");
 
     expect(await settled(rendered(app, live.model))).toBe("b");
@@ -308,12 +310,12 @@ describe("anywidget bundle runtime", () => {
     const silent = respondingModel(LAZY, { respond: false });
     const controller = trackedController();
     const abandoned = loadApp(silent.model, controller.signal).catch(() => undefined);
-    const failed = expect(loadApp(refusing.model)).rejects.toMatchObject({ code: "not_found" });
-    await vi.advanceTimersByTimeAsync(1_100);
+    const refusal = loadApp(refusing.model);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(refusing.requested).toEqual([APP]);
     controller.abort();
 
-    await failed;
+    await expect(refusal).rejects.toMatchObject({ code: "not_found" });
     await abandoned;
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -324,8 +326,10 @@ describe("anywidget bundle runtime", () => {
     const loads = [loadApp(dead.model)];
     const live = Array.from({ length: 5 }, () => respondingModel(LAZY));
 
-    for (const backend of live) loads.push(loadApp(backend.model));
-    await vi.advanceTimersByTimeAsync(1_500);
+    for (const backend of live) {
+      loads.push(loadApp(backend.model));
+    }
+    await vi.advanceTimersByTimeAsync(1500);
     await Promise.all(loads);
 
     const requested = live.flatMap((backend) => backend.requested);
@@ -334,11 +338,11 @@ describe("anywidget bundle runtime", () => {
 
   test("never repeats a request that a slow kernel still answers in order", async () => {
     vi.useFakeTimers();
-    const slow = { delays: { [APP]: 8_000, probe: 7_500 } };
+    const slow = { delays: { [APP]: 8000, probe: 7500 } };
     const first = respondingModel(new Map([[APP, COUNTER]]), slow);
     const second = respondingModel(new Map([[APP, COUNTER]]), slow);
     const loads = Promise.all([loadApp(first.model), loadApp(second.model)]);
-    await vi.advanceTimersByTimeAsync(8_100);
+    await vi.advanceTimersByTimeAsync(8100);
     await loads;
 
     expect(second.probes).toBe(1);
@@ -348,10 +352,11 @@ describe("anywidget bundle runtime", () => {
   test("times out when no model answers", async () => {
     vi.useFakeTimers();
     const silent = respondingModel(LAZY, { respond: false });
-    const failed = expect(loadApp(silent.model)).rejects.toMatchObject({ code: "timeout" });
-    await vi.advanceTimersByTimeAsync(30_000);
 
-    await failed;
+    await Promise.all([
+      expect(loadApp(silent.model)).rejects.toMatchObject({ code: "timeout" }),
+      vi.advanceTimersByTimeAsync(30_000),
+    ]);
   });
 
   test("gives a later model the full wait on a silent kernel", async () => {
@@ -368,7 +373,7 @@ describe("anywidget bundle runtime", () => {
   });
 
   test("shares an evaluation failure and starts over for the next model", async () => {
-    const revoked: string[] = [];
+    const revoked: Array<string> = [];
     let attempts = 0;
 
     const source = () => {
@@ -414,10 +419,15 @@ async function loadApp(
 
   const definition = await instantiate(loaded);
 
-  if (!definition.render) throw new Error("Expected a render lifecycle");
+  if (!isRenderable(definition)) {
+    throw new Error("Expected a render lifecycle");
+  }
 
-  // SAFETY: The render hook was checked immediately above.
-  return definition as RenderableApp;
+  return definition;
+}
+
+function isRenderable(app: AnyWidgetBundleApp<TestState>): app is RenderableApp {
+  return app.render !== undefined;
 }
 
 async function rendered(app: RenderableApp, model: AnyModel<TestState>): Promise<string | null> {

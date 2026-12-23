@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const root = resolve(import.meta.dirname, "../..");
 
 const output = join(root, "dist/e2e");
 
@@ -15,7 +15,9 @@ await mkdir(consumer, { recursive: true });
 function run(command, args, cwd = root) {
   const result = spawnSync(command, args, { cwd, stdio: "inherit" });
 
-  if (result.status !== 0) throw new Error(`${command} failed (${result.status})`);
+  if (result.status !== 0) {
+    throw new Error(`${command} failed (${result.status})`);
+  }
 }
 
 run("pnpm", ["--filter", "anywidget-bundle", "pack", "--pack-destination", join(output, "npm")]);
@@ -197,6 +199,6 @@ run("uv", [
   "marimo==0.26.1",
 ]);
 
-console.log(
-  "Packed npm, loader wheel, consumer wheel, sdist rebuild, and missing-chunk rejection verified.",
+process.stdout.write(
+  "Packed npm, loader wheel, consumer wheel, sdist rebuild, and missing-chunk rejection verified.\n",
 );

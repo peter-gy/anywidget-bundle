@@ -1,20 +1,22 @@
 import { isCallable } from "../src/guards";
-import type { AnyWidget, InitializeProps, RenderProps } from "@anywidget/types";
+import type { AnyWidget } from "@anywidget/types";
 
 import { describe, expect, test, vi } from "vite-plus/test";
+import type { Mock } from "vite-plus/test";
 
 import { createAnyWidgetBundleDevelopmentEntry } from "../src/dev";
-import { createModel, initializeProps, renderProps, type TestState } from "./testing";
+import { createModel, initializeProps, renderProps } from "./testing";
+import type { App, Initialize, Render, TestState } from "./testing";
 
 describe("anywidget bundle development entry", () => {
   test("instantiates factories per model and preserves lifecycle props", async () => {
-    const initialize = vi.fn((_props: InitializeProps<TestState>) => undefined);
+    const initialize = vi.fn<Initialize>();
 
-    const render = vi.fn((props: RenderProps<TestState>) => {
+    const render = vi.fn<Render>((props) => {
       props.el.textContent = "ready";
     });
 
-    const factory = vi.fn(async () => ({ initialize, render }));
+    const factory = vi.fn<() => Promise<App>>(async () => ({ initialize, render }));
     const entry = createAnyWidgetBundleDevelopmentEntry<TestState>(factory);
     const firstModel = createModel({});
     const secondModel = createModel({});
@@ -63,8 +65,8 @@ describe("anywidget bundle development entry", () => {
   test("aborts application signals when callable cleanup runs", async () => {
     let initializeSignal: AbortSignal | undefined;
     let renderSignal: AbortSignal | undefined;
-    const initializeCleanup = vi.fn();
-    const renderCleanup = vi.fn();
+    const initializeCleanup = vi.fn<() => void>();
+    const renderCleanup = vi.fn<() => void>();
 
     const entry = createAnyWidgetBundleDevelopmentEntry<TestState>({
       initialize(props) {
@@ -110,18 +112,18 @@ describe("anywidget bundle development entry", () => {
   });
 
   test("restarts active models and views when the app updates", async () => {
-    const firstInitializeCleanup = vi.fn();
-    const firstRenderCleanup = vi.fn();
-    const secondInitializeCleanup = vi.fn();
-    const secondRenderCleanup = vi.fn();
+    const firstInitializeCleanup = vi.fn<() => void>();
+    const firstRenderCleanup = vi.fn<() => void>();
+    const secondInitializeCleanup = vi.fn<() => void>();
+    const secondRenderCleanup = vi.fn<() => void>();
 
-    const firstRender = vi.fn(({ el }: RenderProps<TestState>) => {
+    const firstRender = vi.fn<Render>(({ el }) => {
       el.textContent = "first";
 
       return firstRenderCleanup;
     });
 
-    const secondRender = vi.fn(({ el }: RenderProps<TestState>) => {
+    const secondRender = vi.fn<Render>(({ el }) => {
       el.textContent = "second";
 
       return secondRenderCleanup;
@@ -163,15 +165,15 @@ describe("anywidget bundle development entry", () => {
 
   test("keeps unrelated shared-model listeners across view cleanup and hot updates", async () => {
     const model = createModel({});
-    const unrelatedListener = vi.fn();
-    const viewListeners: ReturnType<typeof vi.fn>[] = [];
-    const viewCleanups: ReturnType<typeof vi.fn>[] = [];
+    const unrelatedListener = vi.fn<() => void>();
+    const viewListeners: Array<Mock<() => void>> = [];
+    const viewCleanups: Array<Mock<() => void>> = [];
     model.on("change:_source", unrelatedListener);
 
     const entry = createAnyWidgetBundleDevelopmentEntry<TestState>({
       render({ model }) {
-        const listener = vi.fn();
-        const cleanup = vi.fn(() => model.off("change:_source", listener));
+        const listener = vi.fn<() => void>();
+        const cleanup = vi.fn<() => void>(() => model.off("change:_source", listener));
         model.on("change:_source", listener);
         viewListeners.push(listener);
         viewCleanups.push(cleanup);
@@ -202,7 +204,7 @@ describe("anywidget bundle development entry", () => {
     expect(viewListeners[0]).not.toHaveBeenCalled();
     expect(viewListeners[1]).toHaveBeenCalledOnce();
 
-    await entry.update({ render: vi.fn() });
+    await entry.update({ render: vi.fn<Render>() });
     model.set("_source", "after-hot-update");
 
     expect(unrelatedListener).toHaveBeenCalledTimes(2);
@@ -214,8 +216,8 @@ describe("anywidget bundle development entry", () => {
   });
 
   test("removes an aborted model before later updates", async () => {
-    const firstCleanup = vi.fn();
-    const nextInitialize = vi.fn();
+    const firstCleanup = vi.fn<() => void>();
+    const nextInitialize = vi.fn<Initialize>();
 
     const entry = createAnyWidgetBundleDevelopmentEntry<TestState>({
       initialize: () => firstCleanup,
@@ -236,9 +238,9 @@ describe("anywidget bundle development entry", () => {
   });
 
   test("disposes active models and views once and excludes them from later updates", async () => {
-    const initializeCleanup = vi.fn();
-    const renderCleanup = vi.fn();
-    const nextInitialize = vi.fn();
+    const initializeCleanup = vi.fn<() => void>();
+    const renderCleanup = vi.fn<() => void>();
+    const nextInitialize = vi.fn<Initialize>();
 
     const entry = createAnyWidgetBundleDevelopmentEntry<TestState>({
       initialize: () => initializeCleanup,
@@ -281,10 +283,10 @@ describe("anywidget bundle development entry", () => {
   test("waits for delayed initialization before final listener cleanup", async () => {
     let releaseInitialize!: () => void;
     let disposalSettled = false;
-    const listener = vi.fn();
-    const cleanup = vi.fn();
+    const listener = vi.fn<() => void>();
+    const cleanup = vi.fn<() => void>();
 
-    const initialize = vi.fn(async ({ model }: InitializeProps<TestState>) => {
+    const initialize = vi.fn<Initialize>(async ({ model }) => {
       await new Promise<void>((resolve) => {
         releaseInitialize = resolve;
       });
@@ -324,10 +326,10 @@ describe("anywidget bundle development entry", () => {
   test("waits for delayed render before final listener cleanup", async () => {
     let releaseRender!: () => void;
     let disposalSettled = false;
-    const listener = vi.fn();
-    const cleanup = vi.fn();
+    const listener = vi.fn<() => void>();
+    const cleanup = vi.fn<() => void>();
 
-    const render = vi.fn(async ({ model }: RenderProps<TestState>) => {
+    const render = vi.fn<Render>(async ({ model }) => {
       await new Promise<void>((resolve) => {
         releaseRender = resolve;
       });
@@ -367,7 +369,7 @@ describe("anywidget bundle development entry", () => {
   test("runs initialization cleanup once when model abort races an update", async () => {
     let releaseCleanup!: () => void;
 
-    const initializeCleanup = vi.fn(
+    const initializeCleanup = vi.fn<() => Promise<void>>(
       () =>
         new Promise<void>((resolve) => {
           releaseCleanup = resolve;
@@ -386,7 +388,7 @@ describe("anywidget bundle development entry", () => {
       renderProps(model, document.createElement("div"), modelController.signal),
     );
 
-    const update = entry.update({ initialize: vi.fn() });
+    const update = entry.update({ initialize: vi.fn<Initialize>() });
     await vi.waitFor(() => expect(initializeCleanup).toHaveBeenCalledOnce());
     modelController.abort();
     releaseCleanup();
@@ -396,7 +398,7 @@ describe("anywidget bundle development entry", () => {
   });
 
   test("settles cleanup failures after an abort", async () => {
-    const cleanup = vi.fn(async () => {
+    const cleanup = vi.fn<() => Promise<void>>(async () => {
       throw new Error("cleanup failed");
     });
 
@@ -412,9 +414,9 @@ describe("anywidget bundle development entry", () => {
   });
 
   test("runs initialization cleanup when a view cleanup rejects", async () => {
-    const initializeCleanup = vi.fn();
+    const initializeCleanup = vi.fn<() => void>();
 
-    const renderCleanup = vi.fn(async () => {
+    const renderCleanup = vi.fn<() => Promise<void>>(async () => {
       throw new Error("render cleanup failed");
     });
 
@@ -439,11 +441,11 @@ describe("anywidget bundle development entry", () => {
   test("waits for every model cleanup before surfacing a failure", async () => {
     let releaseCleanup!: () => void;
 
-    const firstCleanup = vi.fn(async () => {
+    const firstCleanup = vi.fn<() => Promise<void>>(async () => {
       throw new Error("first cleanup failed");
     });
 
-    const secondCleanup = vi.fn(
+    const secondCleanup = vi.fn<() => Promise<void>>(
       () =>
         new Promise<void>((resolve) => {
           releaseCleanup = resolve;
@@ -451,7 +453,7 @@ describe("anywidget bundle development entry", () => {
     );
 
     const factory = vi
-      .fn()
+      .fn<() => App>()
       .mockReturnValueOnce({ initialize: () => firstCleanup })
       .mockReturnValueOnce({
         initialize: () => secondCleanup,
@@ -480,13 +482,13 @@ describe("anywidget bundle development entry", () => {
 
   test("finishes view cleanup before initialization cleanup starts", async () => {
     let releaseViewCleanup!: () => void;
-    const events: string[] = [];
+    const events: Array<string> = [];
 
-    const initializeCleanup = vi.fn(() => {
+    const initializeCleanup = vi.fn<() => void>(() => {
       events.push("initialize");
     });
 
-    const renderCleanup = vi.fn(
+    const renderCleanup = vi.fn<() => Promise<void>>(
       () =>
         new Promise<void>((resolve) => {
           events.push("view:start");
@@ -521,17 +523,19 @@ describe("anywidget bundle development entry", () => {
 
   test("waits for every rerender before surfacing a view failure", async () => {
     let releaseRender!: () => void;
-    const lateCleanup = vi.fn();
+    const lateCleanup = vi.fn<() => void>();
 
-    const nextRender = vi.fn(({ el }: RenderProps<TestState>) => {
-      if (el.dataset.result === "failure") throw new Error("rerender failed");
+    const nextRender = vi.fn<Render>(({ el }) => {
+      if (el.dataset.result === "failure") {
+        throw new Error("rerender failed");
+      }
 
       return new Promise<() => void>((resolve) => {
         releaseRender = () => resolve(lateCleanup);
       });
     });
 
-    const entry = createAnyWidgetBundleDevelopmentEntry<TestState>({ render: vi.fn() });
+    const entry = createAnyWidgetBundleDevelopmentEntry<TestState>({ render: vi.fn<Render>() });
     const definition = await widgetDefinition(entry.widget);
     const model = createModel({});
     await definition.initialize?.(initializeProps(model, new AbortController().signal));
@@ -543,10 +547,9 @@ describe("anywidget bundle development entry", () => {
     await definition.render?.(renderProps(model, pending, new AbortController().signal));
 
     const update = entry.update({ render: nextRender });
-    const rejection = expect(update).rejects.toThrow("rerender failed");
     await vi.waitFor(() => expect(nextRender).toHaveBeenCalledTimes(2));
     releaseRender();
-    await rejection;
+    await expect(update).rejects.toThrow("rerender failed");
     await entry.dispose();
 
     expect(lateCleanup).toHaveBeenCalledOnce();
