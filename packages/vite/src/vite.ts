@@ -1,4 +1,5 @@
 import { isString } from "./guards";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,11 +26,12 @@ export type AnyWidgetBundleOptions = {
 };
 
 type BundleManifest = {
-  version: 1;
+  version: 2;
+  id: string;
   entry: string;
   style: string | null;
   app: string;
-  modules: string[];
+  modules: Record<string, string>;
 };
 
 type BundleOptions = {
@@ -62,6 +64,10 @@ const APP_ENTRY_NAME = "app";
 const MANIFEST_FILE = "anywidget.json";
 
 const DEFAULT_DEV_ENTRY = "/@anywidget-bundle/entry";
+
+const ID_PLACEHOLDER = "ANYWIDGET_BUNDLE_ID_PLACEHOLDER";
+
+const PRELOAD_PLACEHOLDER = "ANYWIDGET_BUNDLE_PRELOAD_PLACEHOLDER";
 
 const BUILD_APP_ID = "virtual:anywidget-bundle/app";
 
@@ -188,12 +194,14 @@ function bundlePlugin(options: BundleOptions): Plugin {
               ? -1
               : right === options.output.app
                 ? 1
-                : left.localeCompare(right),
+                : left < right
+                  ? -1
+                  : 1,
           );
 
         validateModuleFiles(fail, modules, options.output.app);
         validateChunkReferences(fail, chunks, new Set(modules));
-        validateStaticGraph(fail, chunks, new Set(modules));
+        const preload = appDependencies(fail, chunks, modules, options.output.app);
 
         const assets = Object.values(bundle).filter(
           (item): item is typeof item & AssetInfo => item.type === "asset",
@@ -212,12 +220,27 @@ function bundlePlugin(options: BundleOptions): Plugin {
           this.error("Generated anywidget bundle artifact paths must not collide.");
         }
 
+        const digests = Object.fromEntries(
+          modules.map((path) => {
+            const chunk = chunks.find((candidate) => candidate.fileName === path);
+
+            return [path, sha256(chunk?.code ?? "")] as const;
+          }),
+        );
+
+        // The id covers everything the page evaluates, including the bootstrap,
+        // so models share a graph only when loader and application both match.
+        const id = sha256(JSON.stringify([entry.code, digests]));
+        entry.code = embed(fail, entry.code, ID_PLACEHOLDER, id);
+        entry.code = embed(fail, entry.code, PRELOAD_PLACEHOLDER, preload.join(","));
+
         const manifest: BundleManifest = {
-          version: 1,
+          version: 2,
+          id,
           entry: options.output.entry,
           style,
           app: options.output.app,
-          modules,
+          modules: digests,
         };
 
         this.emitFile({
@@ -235,6 +258,8 @@ function bundleConfig(options: BundleOptions, command: "build" | "serve"): UserC
     define: {
       "process.env.NODE_ENV": JSON.stringify(command === "serve" ? "development" : "production"),
       __ANYWIDGET_BUNDLE_APP_MODULE__: JSON.stringify(options.output.app),
+      __ANYWIDGET_BUNDLE_ID__: JSON.stringify(ID_PLACEHOLDER),
+      __ANYWIDGET_BUNDLE_PRELOAD__: JSON.stringify(PRELOAD_PLACEHOLDER),
     },
     build: {
       outDir: options.outDir,
@@ -332,17 +357,19 @@ function isUrlImport(specifier: string): boolean {
   return specifier.startsWith("https://") || specifier.startsWith("http://");
 }
 
-function validateStaticGraph(
+/** Returns the app's transitive static dependencies and rejects static cycles. */
+function appDependencies(
   error: (message: string) => never,
   chunks: readonly ChunkInfo[],
-  modules: ReadonlySet<string>,
-): void {
+  modules: readonly string[],
+  app: string,
+): string[] {
   // The browser creates Blob URLs dependency-first. A static cycle has no first
   // URL that can be embedded, so reject it while the bundler exposes the graph.
   const graph = new Map(
     chunks.flatMap((chunk) =>
-      modules.has(chunk.fileName)
-        ? [[chunk.fileName, chunk.imports.filter((path) => modules.has(path))] as const]
+      modules.includes(chunk.fileName)
+        ? [[chunk.fileName, chunk.imports.filter((path) => modules.includes(path))] as const]
         : [],
     ),
   );
@@ -361,7 +388,31 @@ function validateStaticGraph(
     visited.add(path);
   };
 
+  visit(app);
+  const dependencies = [...visited].filter((path) => path !== app);
+
   for (const path of graph.keys()) visit(path);
+
+  return dependencies;
+}
+
+function sha256(source: string): string {
+  return createHash("sha256").update(source).digest("hex");
+}
+
+function embed(
+  error: (message: string) => never,
+  source: string,
+  placeholder: string,
+  value: string,
+): string {
+  if (!source.includes(placeholder)) {
+    error(`The generated anywidget entry must contain ${placeholder}.`);
+  }
+
+  // Values hold only digest and artifact path characters, which every
+  // JavaScript string delimiter accepts without escapes.
+  return source.replaceAll(placeholder, value);
 }
 
 function validateAssets(

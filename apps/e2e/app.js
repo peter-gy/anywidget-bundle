@@ -1,7 +1,11 @@
 import { token, payload } from "./shared.js";
 import "./style.css";
 
-export default () => ({
+let instances = 0;
+
+export default () => createApp((instances += 1));
+
+const createApp = (instance) => ({
   async initialize({ model, signal }) {
     globalThis.bundleEvents ??= [];
     const name = model.get("label");
@@ -38,6 +42,8 @@ export default () => ({
     const root = document.createElement("section");
     root.className = "bundle-fixture";
     root.dataset.token = token.id;
+    root.dataset.instance = String(instance);
+    root.dataset.variant = BUNDLE_FIXTURE_VARIANT;
     root.dataset.label = model.get("label");
     root.dataset.bytes = String(payload.length);
     const label = document.createElement("strong");

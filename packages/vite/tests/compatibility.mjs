@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,38 +48,41 @@ assert.deepEqual(
     style: manifest.style,
   },
   {
-    version: 1,
+    version: 2,
     entry: "index.js",
     app: "chunks/app.js",
     style: "widget.css",
   },
 );
 
-assert.ok(Array.isArray(manifest.modules));
+const modulePaths = Object.keys(manifest.modules);
 
-assert.equal(manifest.modules[0], manifest.app);
+assert.equal(modulePaths[0], manifest.app);
 
-assert.ok(manifest.modules.length >= 2);
+assert.ok(modulePaths.length >= 2);
 
 assert.ok(
-  manifest.modules
-    .slice(1)
-    .every((modulePath) => /^chunks\/chunk-[A-Za-z0-9_-]+\.js$/.test(modulePath)),
+  modulePaths.slice(1).every((modulePath) => /^chunks\/chunk-[A-Za-z0-9_-]+\.js$/.test(modulePath)),
 );
 
-assert.ok(manifest.modules.slice(1).every((modulePath) => !modulePath.includes("lazy")));
+assert.ok(modulePaths.slice(1).every((modulePath) => !modulePath.includes("lazy")));
 
 const bootstrap = await readFile(join(outDir, manifest.entry), "utf8");
 
 assert.ok(Buffer.byteLength(bootstrap) < 64 * 1024);
+
+assert.ok(bootstrap.includes(manifest.id));
+
+assert.doesNotMatch(bootstrap, /PLACEHOLDER/);
 
 assert.doesNotMatch(bootstrap, /(?:\bfrom\s*|\bimport\s*\(\s*)["']/);
 
 assert.doesNotMatch(bootstrap, /rebeccapurple|el\.textContent/);
 
 await Promise.all(
-  manifest.modules.map(async (modulePath) => {
-    assert.ok((await stat(join(outDir, modulePath))).isFile());
+  Object.entries(manifest.modules).map(async ([modulePath, digest]) => {
+    const source = await readFile(join(outDir, modulePath));
+    assert.equal(createHash("sha256").update(source).digest("hex"), digest);
   }),
 );
 

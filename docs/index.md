@@ -18,8 +18,8 @@ features:
     details: Vite emits a small index.js bootstrap for _esm and moves the application graph into separate chunks.
   - title: Wheel-packaged chunks
     details: Bundle validates anywidget.json and BundledWidget serves its allowlisted modules from the installed wheel.
-  - title: Lifecycle-scoped loading
-    details: Static modules load with the model, literal dynamic imports load when executed, and views share one model-scoped graph.
+  - title: One graph per page
+    details: The first model loads the application, every model of the same build shares it, and literal dynamic imports load when executed.
 ---
 
 Install the Vite plugin and Python loader:

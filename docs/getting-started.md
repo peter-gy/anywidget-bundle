@@ -81,7 +81,7 @@ class WeatherWidget(BundledWidget):
     value = traitlets.Unicode().tag(sync=True)
 ```
 
-`BundledWidget` embeds the small `index.js` bootstrap in `_esm`. The bootstrap requests the application chunks through the widget's custom-message channel. Python accepts module paths from the manifest and sends each source file in one binary buffer.
+`BundledWidget` embeds the small `index.js` bootstrap in `_esm`. The bootstrap requests the application chunks through the widget's custom-message channel, once for each page and build. Python accepts module paths from the manifest and sends each source file in one binary buffer.
 
 Create the widget in a notebook:
 
@@ -91,7 +91,9 @@ WeatherWidget(value="Hello from anywidget")
 
 The widget renders `Hello from anywidget`.
 
-Production loading starts when the model initializes. The app entry and its static relative dependencies load first. A literal relative dynamic import requests its chunk when that import expression runs.
+Production loading starts when the first model initializes. The app entry and its static relative dependencies load first. A literal relative dynamic import requests its chunk when that import expression runs.
+
+Models on a page share the loaded modules, including variables at their top level. Keep state that belongs to one widget in a [factory default export](./vite.md#shared-modules).
 
 ## Package the frontend
 
@@ -114,7 +116,7 @@ packages = ["src/weather_widget"]
 directory = "src/weather_widget/static"
 ```
 
-The build hook validates the manifest and every named artifact before packaging. To validate the tree directly:
+The build hook validates the manifest and every named artifact before packaging. Rebuild the frontend before `uv build` so that the manifest, bootstrap, and modules come from one build. To validate the tree directly:
 
 ```python
 from weather_widget import WeatherWidget

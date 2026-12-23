@@ -22,9 +22,9 @@ The Makefile exposes these workspace targets:
 - `make check` runs formatting, Oxlint with all generic anti-slop rules, Knip, and type checks across both languages.
 - `make format` formats JavaScript and Python sources.
 - `make test` runs Vitest, pytest, and the packed-package browser suite.
-- `make e2e` builds and installs the npm tarball and Python wheels, then runs JupyterLab browser checks.
+- `make e2e` builds and installs the npm tarball and Python wheels, then runs JupyterLab and marimo browser checks.
 
-The browser suite validates a consumer wheel rebuilt from its source distribution, missing-chunk rejection during packaging, binary transport, lazy imports, model isolation, URL cleanup, Python error reports, and Vite hot updates. Startup cases with 1, 5, and 20 independent models attach source-byte and request counts to the test results under `dist/e2e`.
+The browser suite validates a consumer wheel rebuilt from its source distribution, missing-chunk rejection during packaging, binary transport, lazy imports, module sharing between models, separation between builds, failover from disposed and silent models, kernel restarts, bounded object URLs, Python error reports, and Vite hot updates. Startup cases compare 1 with 20 models in JupyterLab and 1 with 8 in marimo, and attach source-byte and request counts to the test results under `dist/e2e`.
 
 Start VitePress from its workspace package:
 
@@ -34,15 +34,15 @@ pnpm exec vp run -t @anywidget-bundle/docs#dev
 
 ## Validation by change
 
-| Change           | Required evidence                                           |
-| ---------------- | ----------------------------------------------------------- |
-| Vite plugin      | Built fixture, manifest graph, bootstrap, and imported app  |
-| Bundle app types | Object, sync factory, async factory, and cleanup coverage   |
-| Module runtime   | Request correlation, import rewriting, caching, and cleanup |
-| Python loader    | Manifest, allowlist, binary response, and error-path tests  |
-| Package metadata | npm tarball and loader wheel contents, isolated imports     |
-| Documentation    | Production base-path build and browser smoke test           |
-| Workflow         | Local commands match workflow commands and artifact paths   |
+| Change           | Required evidence                                                     |
+| ---------------- | --------------------------------------------------------------------- |
+| Vite plugin      | Built fixture, manifest graph, bootstrap, and imported app            |
+| Bundle app types | Object, sync factory, async factory, and cleanup coverage             |
+| Module runtime   | Request correlation, import rewriting, sharing, failover, and cleanup |
+| Python loader    | Manifest, allowlist, digests, binary response, and error-path tests   |
+| Package metadata | npm tarball and loader wheel contents, isolated imports               |
+| Documentation    | Production base-path build and browser smoke test                     |
+| Workflow         | Local commands match workflow commands and artifact paths             |
 
 Build output belongs under `dist` and package-local VitePress output. These paths stay untracked.
 

@@ -48,35 +48,74 @@ A production build emits:
 - opaque `chunks/chunk-[hash].js` files from the application graph
 - `widget.css` when the application imports CSS
 
-The manifest records the bootstrap, stylesheet, app entry, and complete JavaScript module allowlist:
+The manifest records the build id, bootstrap, stylesheet, app entry, and complete JavaScript module allowlist. `modules` maps each path to the SHA-256 digest of its source:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "id": "9f2c4e0b7a1d83565be0c7f41a92d86e3b5f0c1d7e84a92660f1b3d5c7e9a012",
   "entry": "index.js",
   "style": "widget.css",
   "app": "chunks/app.js",
-  "modules": ["chunks/app.js", "chunks/chunk-D7K4.js"]
+  "modules": {
+    "chunks/app.js": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+    "chunks/chunk-D7K4.js": "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c"
+  }
 }
 ```
 
-The bootstrap is embedded in the widget. During model initialization it requests the app entry and its complete static relative dependency graph from Python. Imported assets are inlined, and imported CSS is combined into the configured stylesheet.
+`id` is a digest of the bootstrap and every module. The bootstrap embeds the same id, and models on a page share modules when their ids match.
+
+The bootstrap is embedded in the widget. The first model on a page requests the app entry and its complete static relative dependency graph from Python. Imported assets are inlined, and imported CSS is combined into the configured stylesheet.
 
 Keep assets beside the application and import them through relative paths. Production builds reject a nonempty Vite `public` directory because its host-relative URLs cannot be served from the wheel. Set `publicDir: false` when that directory belongs to another application.
 
-Literal relative dynamic imports use the same model-scoped loader and request their chunks when the import expression runs:
+Literal relative dynamic imports join the same module graph and request their chunks when the import expression runs:
 
 ```ts
 const { renderPanel } = await import("./panel");
 ```
 
-Static relative dependencies load before their importers. Views for one model share module identity and cached source. HTTP imports remain browser imports. Computed dynamic imports remain native browser imports, so their runtime value must be a browser-resolvable URL.
+Static relative dependencies load before their importers. HTTP imports remain browser imports. Computed dynamic imports remain native browser imports, so their runtime value must be a browser-resolvable URL.
 
-Sibling source requests run concurrently. URL construction preserves one module instance per path. Requests that fail before evaluation can retry. Once native module evaluation starts, its result or failure stays cached for that model's lifetime.
-
-Separate models load and evaluate separate graphs. Keep optional capabilities behind dynamic imports to reduce startup bytes. A small bootstrap reduces embedded `_esm` size, while the application's static graph determines how much source each model requests at startup.
+Source requests for the static graph run concurrently. Each path has one module instance. Keep optional capabilities behind dynamic imports to reduce startup bytes. The bootstrap is embedded in every model, while the application's static graph is transferred once for each page.
 
 The build rejects missing module references, static import cycles, unsafe artifact paths, path collisions, and emitted assets other than the configured stylesheet.
+
+### Shared modules
+
+A page loads and evaluates each module of a build once, however many models and views use it. Variables at the top level of a module are therefore shared by every model of that build. This includes models from other notebooks and kernels in the same JupyterLab tab.
+
+Keep state that belongs to one model inside a factory default export, which runs once for each model:
+
+```ts
+import type { AnyWidgetBundleAppModule } from "anywidget-bundle";
+
+// Shared by every model on the page.
+const numberFormat = new Intl.NumberFormat("en");
+
+export default (() => {
+  // Created for each model and shared by its views.
+  let renders = 0;
+
+  return {
+    render({ el }) {
+      renders += 1;
+      el.textContent = `Render ${numberFormat.format(renders)} of this model`;
+    },
+  };
+}) satisfies AnyWidgetBundleAppModule<{}>;
+```
+
+Key per-model caches in other modules by the `model` object in a `WeakMap`. A subscription or timer started at the top level of a module runs until the page closes, so start it in `initialize` or `render` and release it through their cleanup.
+
+Builds with different source have different ids and separate module instances, so two versions of a widget can run on one page. The page is the browser document that evaluates the widget. JupyterLab and marimo render outputs in one document. A host that isolates outputs in frames loads the modules once for each frame.
+
+Module requests travel through any live model of the build. When a model is disposed or its kernel stops answering, another model repeats the request. Loading fails with a `timeout` error after 30 seconds in which every kernel stays silent.
+
+A request that fails before evaluation can retry. If the application fails to load, every model waiting for it reports the error, and the next model loads the application again. A dynamically imported chunk that fails during evaluation stays failed until the page reloads.
+
+Evaluated modules stay in memory until the page closes because browsers cannot unload them. Running a cell again reuses them.
 
 ### Development
 
@@ -102,6 +141,6 @@ The generated frontend module starts loading during anywidget's `initialize` hoo
 
 App types require an explicit model-state type, such as `AnyWidgetBundleApp<{ count: number }>` or `AnyWidgetBundleApp<{}>` for an app with no synchronized values. Model getters and setters retain the declared field types.
 
-`render` waits for module loading and application initialization. It receives the host, model, element, experimental APIs, and lifecycle signal from anywidget. Application code removes its own model listeners through the returned cleanup function or lifecycle signal. Bundle cleanup aborts pending module requests, removes the custom-message listener, and releases generated module URLs.
+`render` waits for module loading and application initialization. It receives the host, model, element, experimental APIs, and lifecycle signal from anywidget. Application code removes its own model listeners through the returned cleanup function or lifecycle signal. Bundle cleanup withdraws the model's pending module requests and removes the custom-message listener. The shared modules stay loaded for other models.
 
 The host must implement the anywidget 0.11 lifecycle signals. Each application phase receives an owned signal composed with the host signal. A failed initializer aborts its generation, and a failed render aborts that view's resources. Loading and initialization failures are reported even for models with no displayed view. Python observes these reports through [`bundle_status`](./python.md#bundle-status).

@@ -19,7 +19,7 @@
     },
     "apps/e2e": {
       // The runner copies app.js into an isolated consumer and launches the server.
-      "entry": ["app.js", "dev-server.mjs"],
+      "entry": ["app.js", "broken.js", "dev-server.mjs"],
       "ignoreBinaries": ["uv"],
     },
   },

@@ -13,25 +13,83 @@ from jupyterlab.labapp import LabApp
 NOTEBOOKS = {
     "production": [
         """from IPython.display import display
-from e2e_widget import Widget
+from e2e_widget import SecondBuild, Widget, traffic
 first = Widget(label="first")
 second = Widget(label="second")
-display(first, first, second)""",
+other = SecondBuild(label="other")
+display(first, first, second, other)""",
         """import json
-assert first.bundle_status["state"] == second.bundle_status["state"] == "ready"
-assert len(first.requests) == len(set(first.requests))
-assert len(first.requests) == len(second.requests)
-print("TRANSPORT", json.dumps({"requests": len(first.requests), "bytes": first.source_bytes}))""",
+assert all(widget.bundle_status["state"] == "ready" for widget in (first, second, other))
+shared = traffic([first, second])
+assert len(shared["requests"]) == len(set(shared["requests"])) == len(other.requests) == 3
+print("TRANSPORT", json.dumps(shared))""",
         """first.close()
 second.close()
+other.close()
 print("CLOSED")""",
+        """again = [Widget(label="again-1"), Widget(label="again-2"), SecondBuild(label="again-3")]
+display(*again)""",
+        """assert traffic(again) == {"requests": [], "bytes": 0}
+for widget in again:
+    widget.close()
+print("REUSED")""",
+    ],
+    "disposal": [
+        """from IPython.display import display
+from e2e_widget import SecondBuild, Widget, traffic
+loader = Widget(label="loader")
+survivor = Widget(label="survivor")
+display(loader, survivor)""",
+        """loader_requests = list(loader.requests)
+loader.close()
+print("LOADER CLOSED")""",
+        """assert len(loader_requests) == 2 and len(survivor.requests) == 1
+assert survivor.bundle_status == {"state": "ready"}
+print("HANDED OVER")""",
+        """leaving = SecondBuild(label="leaving", silent=True)
+staying = SecondBuild(label="staying")
+display(leaving, staying)
+leaving.close()""",
+        """assert staying.bundle_status == {"state": "ready"}
+assert len(staying.requests) == len(set(staying.requests))
+print("FAILED OVER")""",
+    ],
+    "silent": [
+        """from IPython.display import display
+from e2e_widget import Widget
+silent = Widget(label="silent", silent=True)
+live = [Widget(label=f"live-{index}") for index in range(4)]
+display(silent, *live)""",
+        """from collections import Counter
+answered = Counter(path for widget in live for path in widget.requests)
+assert set(answered.values()) == {1}, answered
+print("OVERTAKEN")""",
+    ],
+    "kernel-a": [
+        """from IPython.display import display
+from e2e_widget import Widget
+a = Widget(label="kernel-a")
+display(a)""",
+    ],
+    "kernel-b": [
+        """from IPython.display import display
+from e2e_widget import Widget
+b = Widget(label="kernel-b")
+display(b)""",
+        """print("KERNEL B", len(b.requests), b.bundle_status["state"])""",
     ],
     "failures": [
         """from IPython.display import display
-from e2e_widget import Widget
-faults = ("transport", "evaluate", "initialize", "render")
-failures = [Widget(label=fault, fault=fault) for fault in faults]
-for widget in failures:
+from e2e_widget import BrokenBuild, SecondBuild, Widget
+failures = [
+    SecondBuild(label="transport", fault="transport"),
+    BrokenBuild(label="evaluate-1"),
+    BrokenBuild(label="evaluate-2"),
+    Widget(label="initialize", fault="initialize"),
+    Widget(label="render", fault="render"),
+]
+healthy = Widget(label="healthy")
+for widget in [*failures, healthy]:
     display(widget)
 headless = Widget(label="headless", fault="initialize")
 print("FAILURES CREATED")""",
@@ -51,8 +109,10 @@ async def failed(widget):
         print("ERROR", widget.label, error["phase"], error["message"])
     finally:
         widget.unobserve(observe, names="bundle_status")
-await asyncio.gather(*(failed(widget) for widget in [*failures, headless]))""",
-        """for widget in [*failures, headless]:
+await asyncio.gather(*(failed(widget) for widget in [*failures, headless]))
+assert healthy.bundle_status == {"state": "ready"}
+print("OTHERS UNAFFECTED")""",
+        """for widget in [*failures, headless, healthy]:
     widget.close()
 print("FAILURES CLOSED")""",
     ],
@@ -70,26 +130,13 @@ print("DEVELOPMENT CLOSED")""",
     ],
     "scale": [
         """from IPython.display import display
-from e2e_widget import Widget
-groups = {}
-for size in (1, 5, 20):
-    groups[size] = [Widget(label=f"scale-{size}-{index}") for index in range(size)]
-    for widget in groups[size]:
-        display(widget)""",
+from e2e_widget import Widget, traffic
+size = 1
+widgets = [Widget(label=f"scale-{index}") for index in range(size)]
+display(*widgets)""",
         """import json
-metrics = {}
-for size, widgets in groups.items():
-    assert all(widget.bundle_status["state"] == "ready" for widget in widgets)
-    assert len({tuple(widget.requests) for widget in widgets}) == 1
-    metrics[size] = {
-        "bytes": sum(widget.source_bytes for widget in widgets),
-        "requests": sum(len(widget.requests) for widget in widgets),
-    }
-print("SCALE", json.dumps(metrics))""",
-        """for widgets in groups.values():
-    for widget in widgets:
-        widget.close()
-print("SCALE CLOSED")""",
+assert all(widget.bundle_status["state"] == "ready" for widget in widgets)
+print("SCALE", json.dumps(traffic(widgets)))""",
     ],
 }
 
@@ -123,6 +170,9 @@ with TemporaryDirectory(prefix="anywidget-bundle-jupyter-") as directory:
     )
     notebooks = root / "notebooks"
     notebooks.mkdir()
+    scale = NOTEBOOKS.pop("scale")
+    for size in (1, 20):
+        NOTEBOOKS[f"scale-{size}"] = [cell.replace("size = 1", f"size = {size}") for cell in scale]
     for name, cells in NOTEBOOKS.items():
         notebook = nbformat.v4.new_notebook(
             cells=[nbformat.v4.new_code_cell(cell) for cell in cells],

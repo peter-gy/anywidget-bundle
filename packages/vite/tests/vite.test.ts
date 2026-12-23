@@ -1,6 +1,7 @@
 import { isCallable, isString, isObject } from "../src/guards";
 import type { AnyModel, Experimental, Host, Initialize, Render } from "@anywidget/types";
 import { init, parse } from "es-module-lexer/minimal";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,10 +15,11 @@ type BuiltWidgetModule = { default: () => BuiltWidgetDefinition | Promise<BuiltW
 
 type Manifest = {
   version: number;
+  id: string;
   entry: string;
   style: string | null;
   app: string;
-  modules: string[];
+  modules: Record<string, string>;
 };
 
 const temporaryDirectories: string[] = [];
@@ -71,20 +73,22 @@ describe("anywidgetBundle", () => {
     const manifest = await readManifest(fixture.outDir);
 
     expect(manifest).toMatchObject({
-      version: 1,
+      version: 2,
       entry: "esm/widget.mjs",
       style: "styles/widget.css",
       app: "modules/main.mjs",
     });
-    expect(manifest.modules[0]).toBe(manifest.app);
-    expect(manifest.modules.length).toBeGreaterThan(1);
-    expect(manifest.modules.slice(1)).toEqual(
+    const modules = Object.keys(manifest.modules);
+    expect(modules[0]).toBe(manifest.app);
+    expect(modules.length).toBeGreaterThan(1);
+    expect(modules.slice(1)).toEqual(
       expect.arrayContaining([expect.stringMatching(/^modules\/chunk-[A-Za-z0-9_-]+\.mjs$/)]),
     );
-    expect(manifest.modules.slice(1).every((path) => !path.includes("lazy"))).toBe(true);
+    expect(modules.slice(1).every((path) => !path.includes("lazy"))).toBe(true);
     await Promise.all(
-      manifest.modules.map(async (path) => {
-        expect((await stat(join(fixture.outDir, path))).isFile()).toBe(true);
+      Object.entries(manifest.modules).map(async ([path, digest]) => {
+        const source = await readFile(join(fixture.outDir, path));
+        expect(createHash("sha256").update(source).digest("hex")).toBe(digest);
       }),
     );
 
@@ -92,6 +96,7 @@ describe("anywidgetBundle", () => {
     await init;
     expect(parse(entry, manifest.entry)[0].filter((record) => record.n !== undefined)).toEqual([]);
     expect(entry).toContain("anywidget-bundle:request");
+    expect(entry).toContain(manifest.id);
     const css = await readFile(join(fixture.outDir, manifest.style ?? "missing"), "utf8");
     expect(css).toContain("data:image/svg+xml");
 
@@ -116,6 +121,68 @@ describe("anywidgetBundle", () => {
     if (isCallable(cleanup)) await cleanup();
   });
 
+  test("derives a repeatable bundle id that covers lazy modules", async () => {
+    const fixture = await createFixture({
+      "app.ts": `export default { render: async () => import("./lazy.ts") };`,
+      "lazy.ts": `export const label = "first";`,
+    });
+
+    await buildFixture(fixture);
+    const first = await readManifest(fixture.outDir);
+    await buildFixture(fixture);
+    expect(await readManifest(fixture.outDir)).toEqual(first);
+
+    await writeFile(join(fixture.root, "lazy.ts"), `export const label = "second";`, "utf8");
+    await buildFixture(fixture);
+    expect((await readManifest(fixture.outDir)).id).not.toBe(first.id);
+  });
+
+  test.each([false, true])(
+    "requests the app and its static dependencies at once with minify %s",
+    async (minify) => {
+      const fixture = await createFixture({
+        "app.ts": `
+          import { shared } from "./shared.ts";
+          export default { render: async () => [shared, await import("./lazy.ts")] };
+        `,
+        "lazy.ts": `export { shared } from "./shared.ts";`,
+        "shared.ts": `export const shared = { value: 42 };`,
+      });
+
+      await build({
+        build: { rolldownOptions: { output: { minify } } },
+        configFile: false,
+        logLevel: "silent",
+        plugins: [anywidgetBundle({ app: fixture.app, outDir: fixture.outDir })],
+        root: fixture.root,
+      });
+      const manifest = await readManifest(fixture.outDir);
+      const entry = await readFile(join(fixture.outDir, manifest.entry), "utf8");
+      const requests: { path?: unknown }[] = [];
+      const controller = new AbortController();
+
+      const built: BuiltWidgetModule = await import(
+        /* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(entry).toString("base64")}`
+      );
+
+      const definition = await built.default();
+
+      await definition.initialize({
+        experimental: createExperimental(),
+        model: createModel((content) => requests.push(content)),
+        signal: controller.signal,
+      });
+
+      // Nothing answers, so these requests all precede the first round trip.
+      await expect.poll(() => requests.filter((request) => request.path).length).toBe(2);
+      const paths = requests.flatMap((request) => (isString(request.path) ? [request.path] : []));
+      const shared = paths.find((path) => path !== manifest.app);
+      expect(paths).toContain(manifest.app);
+      expect(await readFile(join(fixture.outDir, shared ?? "missing"), "utf8")).toContain("42");
+      controller.abort();
+    },
+  );
+
   test("records a CSS-free bundle explicitly", async () => {
     const fixture = await createFixture({
       "app.ts": `export default { render() {} };`,
@@ -127,7 +194,7 @@ describe("anywidgetBundle", () => {
       entry: "index.js",
       app: "chunks/app.js",
       style: null,
-      modules: ["chunks/app.js"],
+      modules: { "chunks/app.js": expect.stringMatching(/^[0-9a-f]{64}$/) },
     });
   });
 
@@ -152,7 +219,8 @@ describe("anywidgetBundle", () => {
     await build(config);
     const firstManifest = await readManifest(fixture.outDir);
     expect(firstManifest.style).toBe("widget.css");
-    const staleChunk = firstManifest.modules.find((path) => path !== firstManifest.app);
+    const modules = Object.keys(firstManifest.modules);
+    const staleChunk = modules.find((path) => path !== firstManifest.app);
 
     if (!staleChunk) throw new Error("Expected a split chunk in the first build.");
     expect((await stat(join(fixture.outDir, "widget.css"))).isFile()).toBe(true);
@@ -163,7 +231,7 @@ describe("anywidgetBundle", () => {
 
     expect(await readManifest(fixture.outDir)).toMatchObject({
       style: null,
-      modules: ["chunks/app.js"],
+      modules: { "chunks/app.js": expect.stringMatching(/^[0-9a-f]{64}$/) },
     });
     await expect(stat(join(fixture.outDir, "widget.css"))).rejects.toMatchObject({
       code: "ENOENT",
@@ -193,7 +261,7 @@ describe("anywidgetBundle", () => {
       root: fixture.root,
     });
 
-    expect((await readManifest(fixture.outDir)).modules).toEqual(["chunks/app.js"]);
+    expect(Object.keys((await readManifest(fixture.outDir)).modules)).toEqual(["chunks/app.js"]);
   });
 
   test("rejects emitted files outside the JavaScript graph and widget stylesheet", async () => {

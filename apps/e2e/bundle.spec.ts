@@ -6,7 +6,7 @@ declare global {
   }
 }
 
-type StartupMetrics = Record<string, { bytes: number; requests: number }>;
+type Traffic = { bytes: number; requests: string[] };
 
 import { expect, test, type Page } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
@@ -25,15 +25,24 @@ async function runCell(page: Page, source: string) {
   await page.getByRole("button", { name: /Run this cell and advance/ }).click();
 }
 
+async function expectOutput(page: Page, text: string) {
+  const output = page.locator(".jp-OutputArea-output").filter({ hasText: text });
+  await expect(output).toBeVisible();
+
+  return output;
+}
+
+function fixture(page: Page, label: string) {
+  return page.locator(`.bundle-fixture[data-label="${label}"]`);
+}
+
 async function shutdown(page: Page) {
   await page.getByRole("menuitem", { name: "Kernel", exact: true }).click();
   await page.getByRole("menuitem", { name: /Shut Down Kernel/ }).click();
   await expect(page.getByRole("button", { name: "No Kernel", exact: true })).toBeVisible();
 }
 
-test("packed production graph preserves identity, loads lazily, and releases URLs", async ({
-  page,
-}, info) => {
+test("models of one build share a module graph that outlives them", async ({ page }, info) => {
   const errors: Error[] = [];
   page.on("pageerror", (error) => errors.push(error));
   await openNotebook(page, "production");
@@ -57,32 +66,101 @@ test("packed production graph preserves identity, loads lazily, and releases URL
   });
   await runCell(page, "first = Widget");
   const views = page.locator(".bundle-fixture");
-  await expect(views).toHaveCount(3);
+  await expect(views).toHaveCount(4);
 
-  const tokens = await views.evaluateAll((nodes) =>
-    nodes.map((node) => node.getAttribute("data-token")),
+  const [first, firstAgain, second, other] = await views.evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      token: node.getAttribute("data-token"),
+      instance: node.getAttribute("data-instance"),
+      variant: node.getAttribute("data-variant"),
+    })),
   );
 
-  expect(tokens[0]).toBe(tokens[1]);
-  expect(tokens[0]).not.toBe(tokens[2]);
+  // Module state is shared, while the factory ran once for each model.
+  expect(firstAgain).toEqual(first);
+  expect(second?.token).toBe(first?.token);
+  expect(second?.instance).not.toBe(first?.instance);
+  expect(other?.token).not.toBe(first?.token);
+  expect(other?.variant).toBe("second");
   expect(await views.first().evaluate((el) => getComputedStyle(el).backgroundImage)).toContain(
     "data:image/svg+xml",
   );
   await views.nth(0).getByRole("button").click();
   await views.nth(1).getByRole("button").click();
   await views.nth(2).getByRole("button").click();
+  await views.nth(3).getByRole("button").click();
   await expect(
     page.getByRole("button", { name: "shared identity: true", exact: true }),
-  ).toHaveCount(3);
-  await runCell(page, "assert first.bundle_status");
-  await expect(
-    page.locator(".jp-OutputArea-output").filter({ hasText: "TRANSPORT" }),
-  ).toBeVisible();
+  ).toHaveCount(4);
+  await runCell(page, "import json");
+  await expectOutput(page, "TRANSPORT");
   await page.screenshot({ path: info.outputPath("production.png"), fullPage: true });
   await runCell(page, "first.close()");
   await expect(views).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => window.bundleUrls.size)).toBe(0);
+
+  // Two builds with an app, a shared chunk, and a lazy chunk each.
+  await expect.poll(() => page.evaluate(() => window.bundleUrls.size)).toBe(6);
+  await runCell(page, "again = [Widget");
+  await expect(views).toHaveCount(3);
+  await expect(fixture(page, "again-1")).toHaveAttribute("data-token", first?.token ?? "");
+  await runCell(page, "assert traffic(again)");
+  await expectOutput(page, "REUSED");
+  expect(await page.evaluate(() => window.bundleUrls.size)).toBe(6);
   expect(errors).toEqual([]);
+  await shutdown(page);
+});
+
+test("a model keeps loading modules after the model that loaded the graph is disposed", async ({
+  page,
+}) => {
+  await openNotebook(page, "disposal");
+  await runCell(page, "loader = Widget");
+  await expect(page.locator(".bundle-fixture")).toHaveCount(2);
+  await runCell(page, "loader_requests =");
+  await expect(fixture(page, "loader")).toHaveCount(0);
+  await fixture(page, "survivor").getByRole("button").click();
+  await expect(page.getByRole("button", { name: "shared identity: true" })).toBeVisible();
+  await runCell(page, "assert len(loader_requests)");
+  await expectOutput(page, "HANDED OVER");
+  await runCell(page, "leaving = SecondBuild");
+  await expect(fixture(page, "staying")).toBeVisible();
+  await runCell(page, "assert staying.bundle_status");
+  await expectOutput(page, "FAILED OVER");
+  await shutdown(page);
+});
+
+test("models overtake a channel that never answers", async ({ page }) => {
+  await openNotebook(page, "silent");
+  await runCell(page, "silent = Widget");
+  await expect(fixture(page, "live-3")).toBeVisible();
+  await runCell(page, "from collections import Counter");
+  await expectOutput(page, "OVERTAKEN");
+  await shutdown(page);
+});
+
+test("two kernels share a graph and one survives the restart of the other", async ({ page }) => {
+  await openNotebook(page, "kernel-b");
+  await runCell(page, "b = Widget");
+  await expect(fixture(page, "kernel-b")).toBeVisible();
+  const token = await fixture(page, "kernel-b").getAttribute("data-token");
+  await page.getByRole("listitem", { name: /kernel-a\.ipynb/ }).dblclick();
+  await expect(page.getByRole("button", { name: "Bundle E2E | Idle", exact: true })).toBeVisible();
+  await runCell(page, "a = Widget");
+  await expect(fixture(page, "kernel-a")).toHaveAttribute("data-token", token ?? "");
+
+  // JupyterLab keeps the models of a restarted kernel without a destroy event,
+  // so the newest channel on the page is now a dead one.
+  await page.getByRole("menuitem", { name: "Kernel", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Restart Kernel…/ }).click();
+  await page.getByRole("button", { name: "Confirm Kernel Restart" }).click();
+  await expect(page.getByRole("button", { name: "Bundle E2E | Idle", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "kernel-b.ipynb", exact: true }).click();
+  await fixture(page, "kernel-b").getByRole("button").click();
+  await expect(page.getByRole("button", { name: "shared identity: true" })).toBeVisible();
+  await runCell(page, 'print("KERNEL B"');
+  await expectOutput(page, "KERNEL B 3 ready");
+  await shutdown(page);
+  await page.getByRole("tab", { name: "kernel-a.ipynb", exact: true }).click();
   await shutdown(page);
 });
 
@@ -90,23 +168,22 @@ test("Python receives original failures before the app diagnostic layer exists",
   page,
 }) => {
   await openNotebook(page, "failures");
-  await runCell(page, "failures = [Widget");
-  await expect(
-    page.locator(".jp-OutputArea-output").filter({ hasText: "FAILURES CREATED" }),
-  ).toBeVisible();
+  await runCell(page, "failures = [");
+  await expectOutput(page, "FAILURES CREATED");
   await runCell(page, "async def failed");
-  const output = page.locator(".jp-OutputArea-output");
   await Promise.all(
     [
       "ERROR transport load",
-      "ERROR evaluate load",
+      "ERROR evaluate-1 load",
+      "ERROR evaluate-2 load",
       "ERROR initialize initialize",
       "ERROR render render",
       "ERROR headless initialize",
-    ].map((message) => expect(output.filter({ hasText: message })).toBeVisible()),
+      "OTHERS UNAFFECTED",
+    ].map((message) => expectOutput(page, message)),
   );
   await runCell(page, 'print("FAILURES CLOSED")');
-  await expect(output.filter({ hasText: "FAILURES CLOSED" })).toBeVisible();
+  await expectOutput(page, "FAILURES CLOSED");
   await shutdown(page);
 });
 
@@ -147,32 +224,25 @@ test("Vite initialization receives Python replies and hot replacement cancels a 
   }
 });
 
-test("1, 5, and 20 independent models retain lazy loading and isolated module state", async ({
-  page,
-}, info) => {
-  await openNotebook(page, "scale");
-  await runCell(page, "groups = {}");
-  await expect(page.locator(".bundle-fixture")).toHaveCount(26);
+test("20 models transfer the modules of one", async ({ page }, info) => {
+  const measure = async (size: number): Promise<Traffic> => {
+    await openNotebook(page, `scale-${size}`);
+    await runCell(page, "widgets = [Widget");
+    await expect(page.locator(".bundle-fixture")).toHaveCount(size);
+    await runCell(page, "import json");
+    const output = await expectOutput(page, "SCALE {");
+    const traffic: Traffic = JSON.parse((await output.innerText()).split("SCALE ")[1]!.trim());
+    await shutdown(page);
 
-  const tokens = await page
-    .locator(".bundle-fixture")
-    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-token")));
+    return traffic;
+  };
 
-  expect(new Set(tokens).size).toBe(26);
-  await runCell(page, "metrics = {}");
-  const output = page.locator(".jp-OutputArea-output").filter({ hasText: "SCALE {" });
-  await expect(output).toBeVisible();
-
-  const metrics: StartupMetrics = JSON.parse((await output.innerText()).split("SCALE ")[1]!.trim());
-
-  expect(metrics["5"]!.bytes).toBe(metrics["1"]!.bytes * 5);
-  expect(metrics["20"]!.bytes).toBe(metrics["1"]!.bytes * 20);
-  expect(metrics["20"]!.requests).toBe(metrics["1"]!.requests * 20);
+  const one = await measure(1);
+  const twenty = await measure(20);
+  expect(one.requests).toHaveLength(2);
+  expect(twenty).toEqual(one);
   await info.attach("startup-metrics", {
-    body: JSON.stringify(metrics, null, 2),
+    body: JSON.stringify({ 1: one, 20: twenty }, null, 2),
     contentType: "application/json",
   });
-  await runCell(page, 'print("SCALE CLOSED")');
-  await expect(page.locator(".bundle-fixture")).toHaveCount(0);
-  await shutdown(page);
 });

@@ -65,7 +65,7 @@ const { build, default: anywidgetBundle } = await import(
 );
 
 await Promise.all(
-  ["app.js", "shared.js", "lazy.js", "style.css", "pixel.svg"].map(async (name) => {
+  ["app.js", "broken.js", "shared.js", "lazy.js", "style.css", "pixel.svg"].map(async (name) => {
     const source = await readFile(join(root, "apps/e2e", name), "utf8");
     await writeFile(
       join(consumer, name),
@@ -74,6 +74,14 @@ await Promise.all(
   }),
 );
 
+const buildFixture = (app, name, variant) =>
+  build({
+    configFile: false,
+    root: consumer,
+    define: { BUNDLE_FIXTURE_VARIANT: JSON.stringify(variant) },
+    plugins: [anywidgetBundle({ app, outDir: `src/e2e_widget/static/${name}` })],
+  });
+
 const publicDir = join(consumer, "public");
 
 await mkdir(publicDir, { recursive: true });
@@ -81,24 +89,17 @@ await mkdir(publicDir, { recursive: true });
 await writeFile(join(publicDir, "icon.svg"), await readFile(join(consumer, "pixel.svg")));
 
 try {
-  await assert.rejects(
-    build({
-      configFile: false,
-      root: consumer,
-      plugins: [anywidgetBundle({ app: "./app.js", outDir: "src/e2e_widget/static" })],
-    }),
-    /cannot use a public directory/,
-  );
+  await assert.rejects(buildFixture("./app.js", "first", "first"), /cannot use a public directory/);
 } finally {
   await unlink(join(publicDir, "icon.svg"));
   await rmdir(publicDir);
 }
 
-await build({
-  configFile: false,
-  root: consumer,
-  plugins: [anywidgetBundle({ app: "./app.js", outDir: "src/e2e_widget/static" })],
-});
+await Promise.all([
+  buildFixture("./app.js", "first", "first"),
+  buildFixture("./app.js", "second", "second"),
+  buildFixture("./broken.js", "broken", "broken"),
+]);
 
 await writeFile(
   join(consumer, "src/e2e_widget/__init__.py"),
@@ -123,20 +124,20 @@ packages = ["src/e2e_widget"]
 [tool.hatch.build.targets.sdist]
 include = ["src/e2e_widget", "pyproject.toml"]
 [tool.hatch.build.hooks.anywidget-bundle]
-directory = "src/e2e_widget/static"
+directory = "src/e2e_widget/static/first"
 `,
 );
 
 run("uv", ["build", consumer, "--out-dir", join(output, "fixture")]);
 
-const manifestPath = join(consumer, "src/e2e_widget/static/anywidget.json");
+const manifestPath = join(consumer, "src/e2e_widget/static/first/anywidget.json");
 
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
 
 const split = join(
   consumer,
-  "src/e2e_widget/static",
-  manifest.modules.find((name) => name !== manifest.app),
+  "src/e2e_widget/static/first",
+  Object.keys(manifest.modules).find((name) => name !== manifest.app),
 );
 
 const source = await readFile(split);
@@ -192,7 +193,8 @@ run("uv", [
   wheelPath,
   join(output, "from-sdist", fixtureWheel),
   "jupyterlab==4.6.2",
-  "ipykernel==7.3.0",
+  "ipykernel==7.4.0",
+  "marimo==0.26.1",
 ]);
 
 console.log(

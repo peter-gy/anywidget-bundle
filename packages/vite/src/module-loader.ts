@@ -1,13 +1,7 @@
 import { init, parse, type ImportSpecifier } from "es-module-lexer/minimal";
 
-import type { ModuleReader } from "./protocol";
-
 import { isJavaScriptArtifactPath } from "./artifact-path";
-import { createBundleId } from "./id";
-
-// Blob modules have no package-relative route back to this loader. Rewritten
-// relative dynamic imports use this registry for the owning model graph.
-const LOADER_REGISTRY = "anywidget-bundle.loaders.v1";
+import { bundleGraphExpression } from "./registry";
 
 const STATIC_IMPORT = 1;
 
@@ -15,17 +9,12 @@ const DYNAMIC_IMPORT = 2;
 
 const IMPORT_META = 3;
 
-type LoaderRegistry = Map<string, (path: string) => Promise<object>>;
-
 type ModuleLoaderState = {
   id: string;
-  signal: AbortSignal;
-  reader: ModuleReader;
+  read: (path: string) => Promise<string>;
   modules: Map<string, Promise<object>>;
   sources: Map<string, Promise<ParsedModule>>;
   urls: Map<string, string>;
-  moduleUrls: Set<string>;
-  buildQueue: Promise<void>;
   disposed: boolean;
   options: ModuleLoaderOptions;
 };
@@ -48,108 +37,106 @@ export type ModuleLoaderOptions = {
 };
 
 export type ModuleLoader = {
-  import(path: string): Promise<object>;
+  /** Loads a module. `preload` names static dependencies to request with it. */
+  import(path: string, preload?: readonly string[]): Promise<object>;
   dispose(): void;
 };
 
 export function createModuleLoader(
-  reader: ModuleReader,
-  signal: AbortSignal,
+  id: string,
+  read: (path: string) => Promise<string>,
   options: ModuleLoaderOptions = {},
 ): ModuleLoader {
   const state: ModuleLoaderState = {
-    id: createBundleId(),
-    signal,
-    reader,
+    id,
+    read,
     modules: new Map(),
     sources: new Map(),
     urls: new Map(),
-    moduleUrls: new Set(),
-    buildQueue: Promise.resolve(),
     disposed: false,
     options,
   };
 
-  const registry = moduleLoaderRegistry();
-  const load = (path: string) => importModule(state, path);
-  registry.set(state.id, load);
+  return {
+    import: (path, preload = []) => importModule(state, path, preload),
+    dispose() {
+      state.disposed = true;
 
-  const dispose = () => {
-    if (state.disposed) return;
-    state.disposed = true;
-    signal.removeEventListener("abort", dispose);
-
-    if (registry.get(state.id) === load) registry.delete(state.id);
-
-    // Imported modules retain these URLs for shared and deferred imports, so
-    // URLs stay live until the loader lifecycle ends.
-    for (const url of state.moduleUrls) revokeUrl(state, url);
-    state.moduleUrls.clear();
-    state.urls.clear();
-    state.sources.clear();
-    state.modules.clear();
+      for (const url of state.urls.values()) revokeUrl(state, url);
+      state.urls.clear();
+      state.sources.clear();
+      state.modules.clear();
+    },
   };
-
-  signal.addEventListener("abort", dispose, { once: true });
-
-  if (signal.aborted) dispose();
-
-  return { import: load, dispose };
 }
 
-async function importModule(state: ModuleLoaderState, path: string): Promise<object> {
-  assertActive(state);
+async function importModule(
+  state: ModuleLoaderState,
+  path: string,
+  preload: readonly string[],
+): Promise<object> {
   const modulePath = normalizeModulePath(path);
   const existing = state.modules.get(modulePath);
 
   if (existing) return existing;
-  let evaluating = false;
-
-  const next = enqueueModuleUrl(state, modulePath).then((url) => {
-    assertActive(state);
-    evaluating = true;
-
-    return (state.options.importModule ?? importModuleUrl)(url);
-  });
-
+  const next = loadModule(state, modulePath, preload);
   state.modules.set(modulePath, next);
 
-  try {
-    return await next;
-  } catch (error) {
-    // Native ESM caches evaluation failures by URL, including failed dependencies.
-    // Preserve that result and identity. Only pre-evaluation failures may retry.
-    if (!evaluating) {
-      if (state.modules.get(modulePath) === next) state.modules.delete(modulePath);
-      discardUrl(state, modulePath);
-      state.sources.delete(modulePath);
-    }
-
-    throw error;
-  }
+  return next;
 }
 
-function enqueueModuleUrl(state: ModuleLoaderState, path: string): Promise<string> {
-  const existing = state.urls.get(path);
-
-  if (existing) return Promise.resolve(existing);
-  // Serialize graph construction so concurrent roots share one URL and one ESM
-  // instance for each module path.
-  const result = state.buildQueue.then(() => createModuleUrl(state, path, []));
-  state.buildQueue = result.then(
-    () => undefined,
-    () => undefined,
-  );
-
-  return result;
-}
-
-async function createModuleUrl(
+async function loadModule(
   state: ModuleLoaderState,
   path: string,
+  preload: readonly string[],
+): Promise<object> {
+  let url: string;
+
+  try {
+    const closure = new Map<string, ParsedModule>();
+    await Promise.all([
+      readClosure(state, path, closure),
+      ...preload.map((dependency) => readClosure(state, dependency, closure)),
+    ]);
+    // Construction is synchronous, so concurrent roots share one URL and one
+    // ESM instance for each module path.
+    url = createModuleUrl(state, path, closure, []);
+  } catch (error) {
+    state.modules.delete(path);
+    throw error;
+  }
+
+  // Native ESM caches evaluation failures by URL, including failed dependencies.
+  // Preserve that result and identity. Only pre-evaluation failures may retry.
+  return await (state.options.importModule ?? importModuleUrl)(url);
+}
+
+/** Reads a module and every static dependency that has no URL yet. */
+async function readClosure(
+  state: ModuleLoaderState,
+  path: string,
+  closure: Map<string, ParsedModule>,
+): Promise<void> {
+  if (state.urls.has(path)) return;
+  const parsed = await readParsedModule(state, path);
+
+  if (closure.has(path)) return;
+  closure.set(path, parsed);
+  await Promise.all(
+    parsed.imports.map(async (record) => {
+      if (isStaticImport(record) && record.n !== undefined && isRelativeImport(record.n)) {
+        await readClosure(state, importPath(path, record), closure);
+      }
+    }),
+  );
+}
+
+function createModuleUrl(
+  state: ModuleLoaderState,
+  path: string,
+  closure: ReadonlyMap<string, ParsedModule>,
   ancestors: readonly string[],
-): Promise<string> {
-  assertActive(state);
+): string {
   const existing = state.urls.get(path);
 
   if (existing) return existing;
@@ -158,52 +145,23 @@ async function createModuleUrl(
     throw new Error(`Static anywidget bundle import cycle: ${[...ancestors, path].join(" -> ")}`);
   }
 
+  const parsed = closure.get(path);
+
+  if (!parsed || state.disposed) throw new Error(`Could not resolve bundle module ${path}.`);
   // Blob source needs concrete URLs for static dependencies before its own URL
   // can be created. This dependency-first order also makes static cycles invalid.
-  const parsed = await readParsedModule(state, path);
-  // Read sibling sources concurrently while URL construction stays serialized.
-  // Shared dependencies still receive exactly one module URL.
-  await Promise.all(
-    parsed.imports
-      .filter(
-        (record) => isStaticImport(record) && record.n !== undefined && isRelativeImport(record.n),
-      )
-      .map((record) => readParsedModule(state, importPath(path, record))),
-  );
   const nextAncestors = [...ancestors, path];
-  const dependencyUrls = new Map<string, string>();
-  await loadStaticDependencies(state, parsed.imports, path, nextAncestors, dependencyUrls);
-  const source = rewriteImports(parsed, path, state.id, dependencyUrls);
-  assertActive(state);
+
+  const source = rewriteImports(parsed, path, state.id, (dependency) =>
+    createModuleUrl(state, dependency, closure, nextAncestors),
+  );
+
+  // Later chunks import this URL by name, so it stays live with the graph.
   const url = createUrl(state, source, path);
   state.urls.set(path, url);
+  state.sources.delete(path);
 
   return url;
-}
-
-async function loadStaticDependencies(
-  state: ModuleLoaderState,
-  imports: readonly ImportSpecifier[],
-  path: string,
-  ancestors: readonly string[],
-  urls: Map<string, string>,
-  index = 0,
-): Promise<void> {
-  // URL cache entries appear after a module is fully rewritten. Walk siblings
-  // sequentially so branches sharing a dependency cannot mint duplicate URLs.
-  const record = imports[index];
-
-  if (!record) return;
-
-  if (isStaticImport(record) && record.n !== undefined && isRelativeImport(record.n)) {
-    const dependencyPath = importPath(path, record);
-
-    if (!urls.has(dependencyPath)) {
-      urls.set(dependencyPath, await createModuleUrl(state, dependencyPath, ancestors));
-    }
-  }
-
-  await loadStaticDependencies(state, imports, path, ancestors, urls, index + 1);
 }
 
 async function readParsedModule(state: ModuleLoaderState, path: string): Promise<ParsedModule> {
@@ -211,7 +169,7 @@ async function readParsedModule(state: ModuleLoaderState, path: string): Promise
 
   if (existing) return existing;
 
-  const next = state.reader.read(path).then(async (source) => {
+  const next = state.read(path).then(async (source) => {
     await init;
     const [imports] = parse(source, path);
     validateImports(path, imports);
@@ -250,10 +208,10 @@ function validateImports(path: string, imports: readonly ImportSpecifier[]): voi
 function rewriteImports(
   parsed: ParsedModule,
   path: string,
-  loaderId: string,
-  dependencyUrls: ReadonlyMap<string, string>,
+  bundleId: string,
+  dependencyUrl: (path: string) => string,
 ): string {
-  // Literal relative dynamic imports re-enter this loader. URL and computed
+  // Literal relative dynamic imports re-enter this graph. URL and computed
   // dynamic imports remain native browser imports.
   const replacements: Replacement[] = [];
 
@@ -264,15 +222,12 @@ function rewriteImports(
     const dependencyPath = importPath(path, record);
 
     if (isStaticImport(record)) {
-      const url = dependencyUrls.get(dependencyPath);
-
-      if (!url) throw new Error(`Could not resolve bundle module ${dependencyPath}.`);
-      replacements.push({ start: record.s, end: record.e, value: url });
+      replacements.push({ start: record.s, end: record.e, value: dependencyUrl(dependencyPath) });
     } else {
       replacements.push({
         start: record.ss,
         end: record.se,
-        value: dynamicImportExpression(loaderId, dependencyPath),
+        value: `${bundleGraphExpression(bundleId)}.import(${JSON.stringify(dependencyPath)})`,
       });
     }
   }
@@ -340,48 +295,14 @@ function normalizeModulePath(path: string): string {
 }
 
 function createUrl(state: ModuleLoaderState, source: string, path: string): string {
-  const url = state.options.createModuleUrl
+  return state.options.createModuleUrl
     ? state.options.createModuleUrl(source, path)
     : URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-
-  state.moduleUrls.add(url);
-
-  return url;
-}
-
-function discardUrl(state: ModuleLoaderState, path: string): void {
-  const url = state.urls.get(path);
-
-  if (!url) return;
-  state.urls.delete(path);
-
-  if (state.moduleUrls.delete(url)) revokeUrl(state, url);
 }
 
 function revokeUrl(state: ModuleLoaderState, url: string): void {
   if (state.options.revokeModuleUrl) state.options.revokeModuleUrl(url);
   else URL.revokeObjectURL(url);
-}
-
-function moduleLoaderRegistry(): LoaderRegistry {
-  // SAFETY: This versioned symbol is owned by the loader registry in this realm.
-  const global = globalThis as typeof globalThis & {
-    [LOADER_REGISTRY_SYMBOL]?: LoaderRegistry;
-  };
-
-  return (global[LOADER_REGISTRY_SYMBOL] ??= new Map());
-}
-
-const LOADER_REGISTRY_SYMBOL = Symbol.for(LOADER_REGISTRY);
-
-function dynamicImportExpression(loaderId: string, path: string): string {
-  return `globalThis[Symbol.for(${JSON.stringify(LOADER_REGISTRY)})].get(${JSON.stringify(loaderId)})(${JSON.stringify(path)})`;
-}
-
-function assertActive(state: ModuleLoaderState): void {
-  if (state.disposed || state.signal.aborted) {
-    throw new DOMException("Anywidget bundle module request aborted", "AbortError");
-  }
 }
 
 async function importModuleUrl(url: string): Promise<object> {

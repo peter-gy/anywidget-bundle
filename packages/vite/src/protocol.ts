@@ -1,47 +1,39 @@
 import type { AnyWidgetBundleModel } from "./types";
 
+import { abortError } from "./abort";
 import { createBundleId } from "./id";
 import { isString } from "./guards";
 
-const PROTOCOL_VERSION = 1;
+const PROTOCOL_VERSION = 2;
 
 const REQUEST_TYPE = "anywidget-bundle:request";
 
 const RESPONSE_TYPE = "anywidget-bundle:response";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
-
 type PendingRequest = {
-  path: string;
-  resolve(source: string): void;
+  path: string | null;
+  accept(buffers: readonly DataView[]): void;
   reject(cause: unknown): void;
-  timeout: ReturnType<typeof globalThis.setTimeout>;
 };
 
 export type ModuleReader = {
-  read(path: string): Promise<string>;
+  read(path: string, signal: AbortSignal): Promise<string>;
+  /** Settles when the model's kernel answers a request that carries no path. */
+  probe(signal: AbortSignal): Promise<void>;
   dispose(): void;
 };
 
-export type ModuleReaderOptions = {
-  timeoutMs?: number;
-};
-
-class BundleModuleRequestError extends Error {
+export class BundleModuleRequestError extends Error {
   readonly code: string;
 
-  constructor(code: string, message: string) {
-    super(message);
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "BundleModuleRequestError";
     this.code = code;
   }
 }
 
-export function createModuleReader(
-  model: AnyWidgetBundleModel,
-  signal: AbortSignal,
-  options: ModuleReaderOptions = {},
-): ModuleReader {
+export function createModuleReader(model: AnyWidgetBundleModel, signal: AbortSignal): ModuleReader {
   const pending = new Map<string, PendingRequest>();
   let disposed = false;
 
@@ -56,7 +48,10 @@ export function createModuleReader(
 
     if (!request) return;
     finish(message.id, () => {
-      if (message.version !== PROTOCOL_VERSION || !isString(message.path)) {
+      if (
+        message.version !== PROTOCOL_VERSION ||
+        (message.path !== null && !isString(message.path))
+      ) {
         request.reject(invalidResponse(request.path));
 
         return;
@@ -74,51 +69,26 @@ export function createModuleReader(
       }
 
       if (message.error !== undefined) {
-        if (!isModuleError(message.error)) {
-          request.reject(invalidResponse(request.path));
-
-          return;
-        }
-
-        request.reject(new BundleModuleRequestError(message.error.code, message.error.message));
-
-        return;
-      }
-
-      if (buffers.length !== 1) {
         request.reject(
-          new BundleModuleRequestError(
-            "invalid_response",
-            `Bundle module ${request.path} must return one binary buffer.`,
-          ),
+          isModuleError(message.error)
+            ? new BundleModuleRequestError(message.error.code, message.error.message)
+            : invalidResponse(request.path),
         );
 
         return;
       }
 
-      try {
-        // Python keeps correlation metadata in JSON and sends source as one
-        // binary buffer so strict UTF-8 decoding happens at this boundary.
-        request.resolve(new TextDecoder("utf-8", { fatal: true }).decode(buffers[0]));
-      } catch {
-        request.reject(
-          new BundleModuleRequestError(
-            "invalid_source",
-            `Bundle module ${request.path} did not return valid UTF-8 source.`,
-          ),
-        );
-      }
+      request.accept(buffers);
     });
   };
 
-  // Remove correlation state before settlement. Response, timeout, send
-  // failure, and abort paths may race.
+  // Remove correlation state before settlement. Response, send failure,
+  // withdrawal, and disposal may race.
   const finish = (id: string, complete: () => void) => {
     const request = pending.get(id);
 
     if (!request) return;
     pending.delete(id);
-    globalThis.clearTimeout(request.timeout);
     complete();
   };
 
@@ -138,40 +108,73 @@ export function createModuleReader(
 
   if (signal.aborted) dispose();
 
-  return {
-    read(path) {
-      if (disposed || signal.aborted) return Promise.reject(abortError());
-      const id = createBundleId();
+  const request = <Value>(
+    path: string | null,
+    withdrawal: AbortSignal,
+    accept: (buffers: readonly DataView[]) => Value,
+  ) => {
+    if (disposed || withdrawal.aborted) return Promise.reject<Value>(abortError());
+    const id = createBundleId();
 
-      return new Promise<string>((resolve, reject) => {
-        const timeout = globalThis.setTimeout(() => {
-          finish(id, () =>
-            reject(
-              new BundleModuleRequestError("timeout", `Timed out loading bundle module ${path}.`),
-            ),
-          );
-        }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-
-        // Register before send because a model adapter may answer synchronously.
-        pending.set(id, { path, resolve, reject, timeout });
-
-        try {
-          model.send({
-            type: REQUEST_TYPE,
-            version: PROTOCOL_VERSION,
-            id,
-            path,
-          });
-        } catch (error) {
-          finish(id, () => reject(error));
-        }
+    return new Promise<Value>((resolve, reject) => {
+      // Register before send because a model adapter may answer synchronously.
+      pending.set(id, {
+        path,
+        reject,
+        accept(buffers) {
+          try {
+            resolve(accept(buffers));
+          } catch (error) {
+            reject(error);
+          }
+        },
       });
-    },
+      withdrawal.addEventListener("abort", () => finish(id, () => reject(abortError())), {
+        once: true,
+      });
+
+      try {
+        model.send({ type: REQUEST_TYPE, version: PROTOCOL_VERSION, id, path });
+      } catch (cause) {
+        finish(id, () =>
+          reject(
+            new BundleModuleRequestError("send_failed", "Could not send a bundle module request.", {
+              cause,
+            }),
+          ),
+        );
+      }
+    });
+  };
+
+  return {
+    read: (path, withdrawal) => request(path, withdrawal, (buffers) => decodeSource(path, buffers)),
+    probe: (withdrawal) => request(null, withdrawal, () => undefined),
     dispose,
   };
 }
 
-function invalidResponse(path: string): BundleModuleRequestError {
+function decodeSource(path: string, buffers: readonly DataView[]): string {
+  if (buffers.length !== 1) {
+    throw new BundleModuleRequestError(
+      "invalid_response",
+      `Bundle module ${path} must return one binary buffer.`,
+    );
+  }
+
+  try {
+    // Python keeps correlation metadata in JSON and sends source as one
+    // binary buffer so strict UTF-8 decoding happens at this boundary.
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffers[0]);
+  } catch {
+    throw new BundleModuleRequestError(
+      "invalid_source",
+      `Bundle module ${path} did not return valid UTF-8 source.`,
+    );
+  }
+}
+
+function invalidResponse(path: string | null): BundleModuleRequestError {
   return new BundleModuleRequestError(
     "invalid_response",
     `Bundle module ${path} returned an invalid response.`,
@@ -206,8 +209,4 @@ function isModuleError(value: unknown): value is { code: string; message: string
     "message" in value &&
     typeof value.message === "string"
   );
-}
-
-function abortError(): DOMException {
-  return new DOMException("Anywidget bundle module request aborted", "AbortError");
 }

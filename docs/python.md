@@ -18,7 +18,7 @@ Resolves a Vite build from `static_dir`. The directory contains `anywidget.json`
 | `dev_server_env` | Environment variable that selects a Vite server when populated.                  |
 | `dev_entry`      | Absolute Vite path served by the plugin. Defaults to `/@anywidget-bundle/entry`. |
 
-The manifest is parsed on first access and cached. Its `modules` array is the exact JavaScript read allowlist.
+The manifest is read again for each call, so a new build applies to the next widget that is created. Its `modules` object is the exact JavaScript read allowlist and maps each path to the SHA-256 digest of its source.
 
 Manifest artifact paths use slash-separated segments matching `[A-Za-z0-9._-]+`. The final segment requires a filename before `.js`, `.mjs`, or `.css`. The loader rejects dot segments, trailing dots, case-insensitive Windows reserved basenames, ASCII case aliases, and file-directory overlaps.
 
@@ -34,7 +34,7 @@ Validates the production graph and returns the bootstrap and stylesheet for anyw
 
 When `dev_server_env` contains a server address, this method returns the server URL joined with `dev_entry` and an empty stylesheet. Addresses without a scheme use `http`. Invalid HTTP or HTTPS addresses raise `ValueError`.
 
-Production validation raises `BundleArtifactError` when the manifest is missing or invalid, an artifact path is unsafe, artifacts collide, or a named artifact is missing or is not a regular file.
+Production validation raises `BundleArtifactError` when the manifest is missing or invalid, an artifact path is unsafe, artifacts collide, a named artifact is missing or is not a regular file, or the bootstrap belongs to another build than the manifest.
 
 ### `Bundle.validate()`
 
@@ -42,7 +42,7 @@ Production validation raises `BundleArtifactError` when the manifest is missing 
 bundle.validate() -> None
 ```
 
-Checks that the bootstrap, application modules, split chunks, and optional stylesheet resolve to regular files inside `static_dir`. Call it after the frontend build to verify the tree that will enter the consumer wheel. Missing or invalid artifacts raise `BundleArtifactError`.
+Checks that the bootstrap, application modules, split chunks, and optional stylesheet resolve to regular files inside `static_dir`, and that every module matches its digest in the manifest. Call it after the frontend build to verify the tree that will enter the consumer wheel. Missing or invalid artifacts raise `BundleArtifactError`.
 
 ### `Bundle.read_module(module_path)`
 
@@ -70,11 +70,13 @@ Signals an invalid manifest or generated artifact tree. `Bundle.validate()`, `Bu
 
 Signals that a requested JavaScript module could not be served. The `code` attribute has one of these values:
 
-| Code           | Condition                                                                        |
-| -------------- | -------------------------------------------------------------------------------- |
-| `invalid_path` | The value is unsafe, absent from the manifest, or resolves outside `static_dir`. |
-| `not_found`    | The allowlisted module file is missing.                                          |
-| `read_failed`  | The module cannot be read as UTF-8 text.                                         |
+| Code              | Condition                                                                        |
+| ----------------- | -------------------------------------------------------------------------------- |
+| `invalid_path`    | The value is unsafe, absent from the manifest, or resolves outside `static_dir`. |
+| `not_found`       | The allowlisted module file is missing.                                          |
+| `read_failed`     | The module cannot be read as UTF-8 text.                                         |
+| `digest_mismatch` | The module file differs from the source that the manifest describes.             |
+| `bundle_replaced` | The files in `static_dir` belong to another build than the widget.               |
 
 ## `BundledWidget`
 
@@ -90,7 +92,9 @@ class Widget(BundledWidget):
 
 Set the class-level `bundle` attribute to the widget's generated frontend directory. `BundledWidget` reads the bootstrap and stylesheet into `_esm` and `_css` before `anywidget.AnyWidget` initializes its synchronized traits.
 
-The widget handles version 1 `anywidget-bundle:request` custom messages. Valid requests name an allowlisted module and receive its UTF-8 source in one binary buffer. Invalid request shapes and protocol versions receive structured errors. Other custom-message envelopes remain available to the bundle app.
+The widget handles version 2 `anywidget-bundle:request` custom messages. Valid requests name an allowlisted module and receive its UTF-8 source in one binary buffer. A request whose path is `null` receives an empty response that shows the kernel is answering. Invalid request shapes and protocol versions receive structured errors.
+
+A widget serves the build it was created from. After a rebuild under a running kernel, module requests from existing widgets fail with `bundle_replaced`, which names both builds. Create the widget again to use the new build. Other custom-message envelopes remain available to the bundle app.
 
 Set `include_bundle_css = False` on the widget class when the application owns stylesheet loading.
 
@@ -134,4 +138,4 @@ build-backend = "hatchling.build"
 directory = "src/weather_widget/static"
 ```
 
-Use matching npm and Python bundle versions. The hook raises `BundleArtifactError` for invalid manifests, unsafe paths, or missing artifacts. Editable installs skip validation so the frontend can be built after workspace setup. Include the generated directory in the distribution as described in [getting started](./getting-started.md#package-the-frontend).
+Use matching npm and Python bundle versions. The hook raises `BundleArtifactError` for invalid manifests, unsafe paths, missing artifacts, or modules that differ from the manifest. Editable installs skip validation so the frontend can be built after workspace setup. Include the generated directory in the distribution as described in [getting started](./getting-started.md#package-the-frontend).

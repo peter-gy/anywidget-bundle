@@ -14,7 +14,7 @@ type ModuleResponse = {
   type: string;
   version: number;
   id: string;
-  path: string;
+  path: string | null;
   error?: { code: string; message: string };
 };
 
@@ -95,13 +95,14 @@ export function respondingModel(
   modules: ReadonlyMap<string, ModuleValue>,
   options: {
     delays?: Readonly<Record<string, number>>;
-    respond?: boolean;
+    respond?: boolean | ((path: string | null) => boolean);
     buffers?: DataView[];
     responsePath?: string;
   } = {},
 ) {
   const listeners = new Set<MessageHandler>();
   const requested: string[] = [];
+  let probes = 0;
   let inFlight = 0;
   let maxInFlight = 0;
 
@@ -118,42 +119,55 @@ export function respondingModel(
     },
     send(content) {
       if (!isRequest(content)) return;
-      requested.push(content.path);
+      const { id, path } = content;
+
+      if (path === null) probes += 1;
+      else requested.push(path);
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
 
-      if (options.respond === false) return;
-      globalThis.setTimeout(() => {
-        inFlight -= 1;
-        const configured = modules.get(content.path);
-        const value = isCallable(configured) ? configured() : configured;
+      if (isCallable(options.respond) ? !options.respond(path) : options.respond === false) return;
+      globalThis.setTimeout(
+        () => {
+          inFlight -= 1;
 
-        if (isObject(value) && value !== null && "error" in value) {
+          if (path === null) {
+            emit({ type: "anywidget-bundle:response", version: 2, id, path }, []);
+
+            return;
+          }
+
+          const configured = modules.get(path);
+          const value = isCallable(configured) ? configured() : configured;
+
+          if (isObject(value) && value !== null && "error" in value) {
+            emit(
+              {
+                type: "anywidget-bundle:response",
+                version: 2,
+                id,
+                path,
+                error: value.error,
+              },
+              [],
+            );
+
+            return;
+          }
+
+          const source = isString(value) ? value : "";
           emit(
             {
               type: "anywidget-bundle:response",
-              version: 1,
-              id: content.id,
-              path: content.path,
-              error: value.error,
+              version: 2,
+              id,
+              path: options.responsePath ?? path,
             },
-            [],
+            options.buffers ?? [sourceBuffer(source)],
           );
-
-          return;
-        }
-
-        const source = isString(value) ? value : "";
-        emit(
-          {
-            type: "anywidget-bundle:response",
-            version: 1,
-            id: content.id,
-            path: options.responsePath ?? content.path,
-          },
-          options.buffers ?? [sourceBuffer(source)],
-        );
-      }, options.delays?.[content.path] ?? 0);
+        },
+        options.delays?.[path ?? "probe"] ?? 0,
+      );
     },
   };
 
@@ -164,6 +178,9 @@ export function respondingModel(
   return {
     model,
     requested,
+    get probes() {
+      return probes;
+    },
     get maxInFlight() {
       return maxInFlight;
     },
@@ -179,17 +196,17 @@ export function sourceBuffer(source: string): DataView {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-function isRequest(value: unknown): value is { id: string; path: string } {
+function isRequest(value: unknown): value is { id: string; path: string | null } {
   if (value === null || !isObject(value)) return false;
 
   return (
     "type" in value &&
     value.type === "anywidget-bundle:request" &&
     "version" in value &&
-    value.version === 1 &&
+    value.version === 2 &&
     "id" in value &&
     isString(value.id) &&
     "path" in value &&
-    isString(value.path)
+    (value.path === null || isString(value.path))
   );
 }

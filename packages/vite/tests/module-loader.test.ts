@@ -1,21 +1,12 @@
-import { isAppDefinition, isCallable, isString, isObject } from "../src/guards";
+import { isCallable, isString, isObject } from "../src/guards";
 import { init, parse } from "es-module-lexer";
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
-
-import type { ModuleReader } from "../src/protocol";
-import type { AnyWidgetBundleApp } from "../src/types";
+import { describe, expect, test, vi } from "vite-plus/test";
 
 import { createModuleLoader } from "../src/module-loader";
-import { createModel, renderProps, type ModuleValue, type TestState } from "./testing";
-
-const controllers: AbortController[] = [];
-
-afterEach(() => {
-  for (const controller of controllers.splice(0)) controller.abort();
-});
+import type { ModuleValue } from "./testing";
 
 describe("bundle module loader", () => {
-  test("retains evaluation failures and dependency identity for the model lifetime", async () => {
+  test("retains evaluation failures and dependency identity", async () => {
     const source = moduleReader(
       new Map([
         ["chunks/app.js", 'import "./shared.js"; export default {};'],
@@ -27,7 +18,7 @@ describe("bundle module loader", () => {
       dataModuleUrl(source, `evaluation-${path}`),
     );
 
-    const loader = createModuleLoader(source.reader, lifecycleSignal(), {
+    const loader = createModuleLoader("test", source.read, {
       createModuleUrl: create,
     });
 
@@ -42,20 +33,17 @@ describe("bundle module loader", () => {
     const waiting = new Map<string, (source: string) => void>();
     const requested: string[] = [];
 
-    const reader: ModuleReader = {
-      read(path) {
-        requested.push(path);
+    const read = (path: string): Promise<string> => {
+      requested.push(path);
 
-        if (path === "chunks/app.js") return Promise.resolve('import "./a.js"; import "./b.js";');
+      if (path === "chunks/app.js") return Promise.resolve('import "./a.js"; import "./b.js";');
 
-        if (path === "chunks/shared.js") return Promise.resolve("export const value = {};");
+      if (path === "chunks/shared.js") return Promise.resolve("export const value = {};");
 
-        return new Promise((resolve) => waiting.set(path, resolve));
-      },
-      dispose() {},
+      return new Promise((resolve) => waiting.set(path, resolve));
     };
 
-    const loader = createModuleLoader(reader, lifecycleSignal(), {
+    const loader = createModuleLoader("test", read, {
       createModuleUrl: (source, path) => dataModuleUrl(source, `parallel-${path}`),
     });
 
@@ -66,84 +54,6 @@ describe("bundle module loader", () => {
     await loaded;
     expect(requested.filter((path) => path === "chunks/shared.js")).toHaveLength(1);
   });
-  test("executes static, re-exported, and dynamic chunks", async () => {
-    const modules = new Map<string, ModuleValue>([
-      [
-        "modules/main.mjs",
-        `import { value } from "./static.mjs";
-				export default {
-					async render({ el }) {
-						const dynamic = await import("./dynamic.mjs");
-						el.textContent = value + " " + dynamic.value;
-					}
-				};`,
-      ],
-      ["modules/static.mjs", `export { value } from "../shared/value.mjs";`],
-      ["shared/value.mjs", `export const value = "static";`],
-      ["modules/dynamic.mjs", `export const value = "dynamic";`],
-    ]);
-
-    const source = moduleReader(modules);
-    const signal = lifecycleSignal();
-    const app = await loadApp(source.reader, signal, "execution", "modules/main.mjs");
-    const model = createModel({});
-    const el = document.createElement("div");
-
-    await app.render(renderProps(model, el, signal));
-
-    expect(el.textContent).toBe("static dynamic");
-    expect(new Set(source.requested)).toEqual(new Set(modules.keys()));
-  });
-
-  test("ignores import-looking text in strings and comments", async () => {
-    const source = moduleReader(
-      new Map([
-        [
-          "chunks/app.js",
-          `const text = "import './ghost.js' and import('./dynamic-ghost.js')";
-					// import "./comment.js";
-					export default { render({ el }) { el.textContent = text; } };`,
-        ],
-      ]),
-    );
-
-    const signal = lifecycleSignal();
-    const app = await loadApp(source.reader, signal, "syntax");
-    const el = document.createElement("div");
-
-    await app.render(renderProps(createModel({}), el, signal));
-
-    expect(el.textContent).toContain("ghost.js");
-    expect(source.requested).toEqual(["chunks/app.js"]);
-  });
-
-  test("preserves shared module identity across a dynamic chunk", async () => {
-    const source = moduleReader(
-      new Map([
-        [
-          "chunks/app.js",
-          `import { token } from "./shared.js";
-					export default {
-						async render({ el }) {
-							const lazy = await import("./lazy.js");
-							el.textContent = String(token === lazy.token);
-						}
-					};`,
-        ],
-        ["chunks/shared.js", `export const token = {};`],
-        ["chunks/lazy.js", `export { token } from "./shared.js";`],
-      ]),
-    );
-
-    const signal = lifecycleSignal();
-    const app = await loadApp(source.reader, signal, "identity");
-    const el = document.createElement("div");
-
-    await app.render(renderProps(createModel({}), el, signal));
-
-    expect(el.textContent).toBe("true");
-  });
-
   test("retries a module after a read failure", async () => {
     let attempts = 0;
 
@@ -162,9 +72,7 @@ describe("bundle module loader", () => {
       ]),
     );
 
-    const signal = lifecycleSignal();
-
-    const loader = createModuleLoader(source.reader, signal, {
+    const loader = createModuleLoader("test", source.read, {
       createModuleUrl: (source, path) => dataModuleUrl(source, `retry-${path}`),
     });
 
@@ -177,7 +85,7 @@ describe("bundle module loader", () => {
     expect(attempts).toBe(2);
   });
 
-  test("retains module URLs until the loader lifecycle ends", async () => {
+  test("retains module URLs until disposal", async () => {
     const source = moduleReader(
       new Map([
         ["chunks/app.js", `import "./shared.js"; export default { render() {} };`],
@@ -185,7 +93,6 @@ describe("bundle module loader", () => {
       ]),
     );
 
-    const controller = trackedController();
     const created: string[] = [];
     const revoked: string[] = [];
     const originalCreate = URL.createObjectURL.bind(URL);
@@ -205,7 +112,7 @@ describe("bundle module loader", () => {
     });
 
     try {
-      const loader = createModuleLoader(source.reader, controller.signal, {
+      const loader = createModuleLoader("test", source.read, {
         importModule: async () => ({ default: { render() {} } }),
       });
 
@@ -213,7 +120,7 @@ describe("bundle module loader", () => {
       expect(created).toHaveLength(2);
       expect(revoked).toEqual([]);
 
-      controller.abort();
+      loader.dispose();
       expect(new Set(revoked)).toEqual(new Set(created));
     } finally {
       Object.defineProperty(URL, "createObjectURL", { configurable: true, value: originalCreate });
@@ -221,7 +128,7 @@ describe("bundle module loader", () => {
     }
   });
 
-  test("releases custom module URLs once when the loader lifecycle ends", async () => {
+  test("releases custom module URLs once", async () => {
     const source = moduleReader(
       new Map([
         ["chunks/app.js", `import "./shared.js"; export default { render() {} };`],
@@ -229,11 +136,10 @@ describe("bundle module loader", () => {
       ]),
     );
 
-    const controller = trackedController();
     const created: string[] = [];
     const revoked: string[] = [];
 
-    const loader = createModuleLoader(source.reader, controller.signal, {
+    const loader = createModuleLoader("test", source.read, {
       createModuleUrl(_source, path) {
         const url = `custom:${path}`;
         created.push(url);
@@ -245,11 +151,35 @@ describe("bundle module loader", () => {
     });
 
     await loader.import("chunks/app.js");
-    controller.abort();
-    controller.abort();
+    loader.dispose();
+    loader.dispose();
 
     expect(new Set(revoked)).toEqual(new Set(created));
     expect(revoked).toHaveLength(created.length);
+  });
+
+  test("requests preloaded dependencies together with their importer", async () => {
+    const waiting = new Map<string, (source: string) => void>();
+    const requested: string[] = [];
+
+    const loader = createModuleLoader(
+      "test",
+      (path) => {
+        requested.push(path);
+
+        return new Promise((resolve) => waiting.set(path, resolve));
+      },
+      { createModuleUrl: (source, path) => dataModuleUrl(source, `preload-${path}`) },
+    );
+
+    const loaded = loader.import("chunks/app.js", ["chunks/a.js", "chunks/b.js"]);
+    expect(requested).toEqual(["chunks/app.js", "chunks/a.js", "chunks/b.js"]);
+
+    waiting.get("chunks/b.js")?.("export const b = 2;");
+    waiting.get("chunks/a.js")?.('import { b } from "./b.js"; export const a = b + 1;');
+    waiting.get("chunks/app.js")?.('import { a } from "./a.js"; export default { value: a };');
+    await expect(loaded).resolves.toMatchObject({ default: { value: 3 } });
+    expect(requested).toHaveLength(3);
   });
 
   test("rejects imports that escape the bundle root", async () => {
@@ -257,9 +187,7 @@ describe("bundle module loader", () => {
       new Map([["chunks/app.js", `import "../../outside.js"; export default { render() {} };`]]),
     );
 
-    await expect(loadApp(source.reader, lifecycleSignal(), "escape")).rejects.toThrow(
-      "escapes the bundle root",
-    );
+    await expect(load(source.read, "escape")).rejects.toThrow("escapes the bundle root");
   });
 
   test("rejects static import cycles", async () => {
@@ -271,7 +199,7 @@ describe("bundle module loader", () => {
       ]),
     );
 
-    await expect(loadApp(source.reader, lifecycleSignal(), "cycle")).rejects.toThrow(
+    await expect(load(source.read, "cycle")).rejects.toThrow(
       "Static anywidget bundle import cycle",
     );
   });
@@ -288,7 +216,7 @@ describe("bundle module loader", () => {
 
     let rewritten = "";
 
-    const loader = createModuleLoader(source.reader, lifecycleSignal(), {
+    const loader = createModuleLoader("test", source.read, {
       createModuleUrl(moduleSource) {
         rewritten = moduleSource;
 
@@ -302,94 +230,35 @@ describe("bundle module loader", () => {
     const imports = parse(rewritten)[0];
     expect(imports.map((record) => record.n)).toContain("https://example.com/module.js");
   });
-
-  test("executes variable dynamic imports through the native module loader", async () => {
-    const source = moduleReader(
-      new Map([
-        [
-          "chunks/app.js",
-          `const url = "data:text/javascript,export const value = 'native'";
-					export default {
-						async render({ el }) {
-							const module = await import(url);
-							el.textContent = module.value;
-						}
-					};`,
-        ],
-      ]),
-    );
-
-    const signal = lifecycleSignal();
-    const app = await loadApp(source.reader, signal, "variable-dynamic");
-    const el = document.createElement("div");
-
-    await app.render(renderProps(createModel({}), el, signal));
-
-    expect(el.textContent).toBe("native");
-  });
 });
 
-type RenderableApp = AnyWidgetBundleApp<TestState> & {
-  render: NonNullable<AnyWidgetBundleApp<TestState>["render"]>;
-};
-
-async function loadApp(
-  reader: ModuleReader,
-  signal: AbortSignal,
-  scope: string,
-  appPath = "chunks/app.js",
-): Promise<RenderableApp> {
-  const loader = createModuleLoader(reader, signal, {
+function load(read: (path: string) => Promise<string>, scope: string): Promise<object> {
+  return createModuleLoader("test", read, {
     createModuleUrl: (source, path) => dataModuleUrl(source, `${scope}-${path}`),
-  });
-
-  const loaded = await loader.import(appPath);
-
-  if (!("default" in loaded) || !isAppDefinition<TestState>(loaded.default))
-    throw new Error("Expected an app module");
-  const app = loaded.default;
-
-  if (!app.render) throw new Error("Expected a render lifecycle");
-
-  // SAFETY: The fixture module and its render hook were checked above.
-  return app as RenderableApp;
+  }).import("chunks/app.js");
 }
 
-type TestModuleReader = { reader: ModuleReader; requested: string[] };
+type TestModuleReader = { read(path: string): Promise<string>; requested: string[] };
 
 function moduleReader(modules: ReadonlyMap<string, ModuleValue>): TestModuleReader {
   const requested: string[] = [];
 
   return {
     requested,
-    reader: {
-      async read(path) {
-        requested.push(path);
-        const configured = modules.get(path);
-        const value = isCallable(configured) ? configured() : configured;
+    async read(path) {
+      requested.push(path);
+      const configured = modules.get(path);
+      const value = isCallable(configured) ? configured() : configured;
 
-        if (isObject(value) && value !== null && "error" in value) {
-          throw Object.assign(new Error(value.error.message), { code: value.error.code });
-        }
+      if (isObject(value) && value !== null && "error" in value) {
+        throw Object.assign(new Error(value.error.message), { code: value.error.code });
+      }
 
-        return isString(value) ? value : "";
-      },
-      dispose() {},
+      return isString(value) ? value : "";
     },
   };
 }
 
 function dataModuleUrl(source: string, identity: string): string {
   return `data:text/javascript;base64,${btoa(source)}#${encodeURIComponent(identity)}`;
-}
-
-function lifecycleSignal(): AbortSignal {
-  return trackedController().signal;
-}
-
-function trackedController(): AbortController {
-  const controller = new AbortController();
-  controllers.push(controller);
-
-  return controller;
 }

@@ -9,6 +9,7 @@ const { createServer, default: anywidgetBundle } = await import(
 const server = await createServer({
   configFile: false,
   root,
+  define: { BUNDLE_FIXTURE_VARIANT: JSON.stringify("development") },
   plugins: [anywidgetBundle({ app: "./app.js", outDir: "src/e2e_widget/static" })],
   server: { host: "127.0.0.1", port: 27355, strictPort: true, cors: true },
 });

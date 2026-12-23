@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 from collections.abc import Mapping, Sequence
@@ -14,6 +15,8 @@ from anywidget_bundle import (
 )
 
 _APP_SOURCE = "export default { render() {} };"
+_BUNDLE_ID = "a" * 64
+_DIGEST = "0" * 64
 
 
 class _RecordingWidget(BundledWidget):
@@ -37,13 +40,13 @@ def _write_bundle(
     entry: str = "index.js",
     app: str = "chunks/app.js",
     style: str | None = "widget.css",
-    sources: Mapping[str, str | None] | None = None,
-    manifest_updates: Mapping[str, object] | None = None,
+    sources: Mapping[str, str] | None = None,
+    bundle_id: str = _BUNDLE_ID,
 ) -> None:
     static_dir.mkdir(parents=True, exist_ok=True)
     entry_path = static_dir.joinpath(*entry.split("/"))
     entry_path.parent.mkdir(parents=True, exist_ok=True)
-    entry_path.write_text(_APP_SOURCE, encoding="utf-8")
+    entry_path.write_text(f'const id = "{bundle_id}";', encoding="utf-8")
     if style is not None:
         style_path = static_dir.joinpath(*style.split("/"))
         style_path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,20 +56,19 @@ def _write_bundle(
     for module_path, source in module_sources.items():
         module = static_dir.joinpath(*module_path.split("/"))
         module.parent.mkdir(parents=True, exist_ok=True)
-        if source is None:
-            module.mkdir()
-        else:
-            module.write_text(source, encoding="utf-8")
+        module.write_bytes(source.encode())
 
     manifest: dict[str, object] = {
-        "version": 1,
+        "version": 2,
+        "id": bundle_id,
         "entry": entry,
         "style": style,
         "app": app,
-        "modules": list(module_sources),
+        "modules": {
+            path: hashlib.sha256(source.encode()).hexdigest()
+            for path, source in module_sources.items()
+        },
     }
-    if manifest_updates is not None:
-        manifest.update(manifest_updates)
     (static_dir / "anywidget.json").write_text(
         json.dumps(manifest),
         encoding="utf-8",
@@ -93,7 +95,7 @@ def _request(
     module_path: object = "chunks/app.js",
     *,
     request_id: object = "request-1",
-    version: object = 1,
+    version: object = 2,
 ) -> tuple[dict[str, Any], list[bytes]]:
     widget._handle_custom_msg(
         {
@@ -324,7 +326,7 @@ def test_bundled_widget_sends_module_source_in_one_binary_buffer(
 
     assert response == {
         "type": "anywidget-bundle:response",
-        "version": 1,
+        "version": 2,
         "id": "request-1",
         "path": "chunks/app.js",
     }
@@ -356,7 +358,7 @@ def test_bundled_widget_serves_custom_manifest_module(
 
     assert response == {
         "type": "anywidget-bundle:response",
-        "version": 1,
+        "version": 2,
         "id": "load-lazy",
         "path": "modules/lazy.mjs",
     }
@@ -375,13 +377,110 @@ def test_bundled_widget_ignores_unrelated_custom_messages(
     assert widget.sent == []
 
 
+def test_bundled_widget_answers_a_request_without_a_path(tmp_path: pathlib.Path) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(static_dir)
+    widget = _widget_class_for_static_dir(static_dir)()
+
+    assert _request(widget, None) == (
+        {
+            "type": "anywidget-bundle:response",
+            "version": 2,
+            "id": "request-1",
+            "path": None,
+        },
+        [],
+    )
+
+
+def test_a_rebuild_names_both_bundles_to_widgets_created_before_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(
+        static_dir,
+        bundle_id="a" * 64,
+        sources={"chunks/app.js": "export default 1;", "chunks/chunk-old.js": "export {};"},
+    )
+    widget = _widget_class_for_static_dir(static_dir)()
+    (static_dir / "chunks" / "chunk-old.js").unlink()
+    _write_bundle(
+        static_dir,
+        bundle_id="b" * 64,
+        sources={"chunks/app.js": "export default 2;", "chunks/chunk-new.js": "export {};"},
+    )
+
+    replaced = {
+        "code": "bundle_replaced",
+        "message": (
+            "This widget was created from bundle aaaaaaaaaaaa, and its files now hold bundle "
+            "bbbbbbbbbbbb. Create the widget again to use the new build."
+        ),
+    }
+    for module_path in ("chunks/app.js", "chunks/chunk-old.js"):
+        response, buffers = _request(widget, module_path)
+        assert response["error"] == replaced
+        assert buffers == []
+
+
+def test_a_widget_created_after_a_rebuild_uses_the_new_build(tmp_path: pathlib.Path) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(static_dir)
+    widget_class = _widget_class_for_static_dir(static_dir)
+    widget_class()
+    _write_bundle(
+        static_dir,
+        bundle_id="b" * 64,
+        sources={"chunks/app.js": "export default 2;", "chunks/chunk-new.js": "export {};"},
+    )
+
+    widget = widget_class()
+
+    assert _request(widget, "chunks/app.js")[1] == [b"export default 2;"]
+    assert _request(widget, "chunks/chunk-new.js")[1] == [b"export {};"]
+
+
+def test_bundled_widget_refuses_a_module_that_differs_from_its_digest(
+    tmp_path: pathlib.Path,
+) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(static_dir)
+    widget = _widget_class_for_static_dir(static_dir)()
+    (static_dir / "chunks" / "app.js").write_text("export default {};", encoding="utf-8")
+
+    response, buffers = _request(widget)
+
+    assert response["error"]["code"] == "digest_mismatch"
+    assert buffers == []
+
+
+def test_validation_rejects_a_module_that_differs_from_its_digest(
+    tmp_path: pathlib.Path,
+) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(static_dir)
+    (static_dir / "chunks" / "app.js").write_text("export default {};", encoding="utf-8")
+
+    with pytest.raises(BundleArtifactError, match=r"chunks/app\.js.*digest"):
+        Bundle(static_dir).validate()
+
+
+def test_bundle_rejects_an_entry_from_another_build(tmp_path: pathlib.Path) -> None:
+    static_dir = tmp_path / "static"
+    _write_bundle(static_dir)
+    (static_dir / "index.js").write_text(f'const id = "{"b" * 64}";', encoding="utf-8")
+
+    with pytest.raises(BundleArtifactError, match="belongs to another build"):
+        Bundle(static_dir).anywidget_assets()
+
+
 @pytest.mark.parametrize(
     ("request_id", "module_path", "version", "code"),
     [
-        ("request-1", "chunks/app.js", 2, "unsupported_version"),
-        ("request-1", "chunks/app.js", True, "unsupported_version"),
-        (None, "chunks/app.js", 1, "invalid_request"),
-        ("request-1", None, 1, "invalid_request"),
+        ("request-1", "chunks/app.js", 1, "unsupported_version"),
+        ("request-1", "chunks/app.js", 2.0, "unsupported_version"),
+        (None, "chunks/app.js", 2, "invalid_request"),
+        ("request-1", 7, 2, "invalid_request"),
     ],
 )
 def test_bundled_widget_reports_malformed_requests(
@@ -484,7 +583,7 @@ def test_bundled_widget_rejects_symlink_escape(
     except (OSError, NotImplementedError) as error:
         pytest.skip(f"symlinks are unavailable: {error}")
     manifest = json.loads((static_dir / "anywidget.json").read_text())
-    manifest["modules"] = ["chunks/app.js"]
+    manifest["modules"] = {"chunks/app.js": _DIGEST}
     (static_dir / "anywidget.json").write_text(json.dumps(manifest))
     with pytest.raises(BundleArtifactError, match="escapes its static directory"):
         _widget_class_for_static_dir(static_dir)()
@@ -503,7 +602,7 @@ def test_bundled_widget_rejects_symlinked_module_directory_escape(
     except (OSError, NotImplementedError) as error:
         pytest.skip(f"symlinks are unavailable: {error}")
     manifest = json.loads((static_dir / "anywidget.json").read_text())
-    manifest["modules"] = ["modules/main.mjs"]
+    manifest["modules"] = {"modules/main.mjs": _DIGEST}
     (static_dir / "anywidget.json").write_text(json.dumps(manifest))
     with pytest.raises(BundleArtifactError, match="escapes its static directory"):
         _widget_class_for_static_dir(static_dir)()
@@ -513,150 +612,178 @@ def test_bundled_widget_rejects_symlinked_module_directory_escape(
     "manifest",
     [
         [],
-        {"version": 2},
+        {"version": 1},
         {
-            "version": 1,
+            "version": 2,
             "entry": "index.js",
+            "style": None,
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
+            "entry": "index.js",
+            "app": "chunks/app.js",
+            "modules": {"chunks/app.js": _DIGEST},
+        },
+        {
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "../widget.js",
             "style": "widget.css",
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "widget.css",
             "style": "widget.css",
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": ".js",
             "style": None,
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": "../styles/widget.css",
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": "styles/widget.js",
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": "styles/.css",
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "/chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/app.css",
-            "modules": ["chunks/app.css"],
+            "modules": {"chunks/app.css": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/.mjs",
-            "modules": ["chunks/.mjs"],
+            "modules": {"chunks/.mjs": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/app.js",
             "modules": "chunks/app.js",
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/app.js",
-            "modules": ["chunks/../app.js"],
+            "modules": {"chunks/../app.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js", "chunks/app.js"],
+            "modules": {"chunks/app.js": "0f3a"},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/app.js",
-            "modules": ["chunks/lazy.js"],
+            "modules": {"chunks/lazy.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js", "index.js"],
+            "modules": {"chunks/app.js": _DIGEST, "index.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/[name].js",
-            "modules": ["chunks/[name].js"],
+            "modules": {"chunks/[name].js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "modules/CON.js",
-            "modules": ["modules/CON.js"],
+            "modules": {"modules/CON.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js", "chunks/APP.js"],
+            "modules": {"chunks/app.js": _DIGEST, "chunks/APP.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": None,
             "app": "modules/main.js",
-            "modules": ["modules/main.js", "modules/main.js/lazy.js"],
+            "modules": {"modules/main.js": _DIGEST, "modules/main.js/lazy.js": _DIGEST},
         },
         {
-            "version": 1,
+            "version": 2,
+            "id": _BUNDLE_ID,
             "entry": "index.js",
             "style": "chunks/app.js/widget.css",
             "app": "chunks/app.js",
-            "modules": ["chunks/app.js"],
+            "modules": {"chunks/app.js": _DIGEST},
         },
     ],
     ids=[
         "not-an-object",
         "unsupported-version",
+        "missing-id",
         "missing-style",
         "entry-traversal",
         "entry-suffix",
@@ -667,9 +794,9 @@ def test_bundled_widget_rejects_symlinked_module_directory_escape(
         "app-absolute",
         "app-suffix",
         "app-extension-only",
-        "modules-not-a-list",
+        "modules-not-an-object",
         "module-traversal",
-        "duplicate-modules",
+        "module-without-digest",
         "app-missing-from-modules",
         "entry-in-modules",
         "template-token",
@@ -708,11 +835,12 @@ def test_bundle_rejects_artifact_paths_outside_the_portable_ascii_grammar(
     static_dir = tmp_path / "static"
     static_dir.mkdir()
     manifest = {
-        "version": 1,
+        "version": 2,
+        "id": _BUNDLE_ID,
         "entry": "index.js",
         "style": None,
         "app": path,
-        "modules": [path],
+        "modules": {path: _DIGEST},
     }
     (static_dir / "anywidget.json").write_text(json.dumps(manifest))
 

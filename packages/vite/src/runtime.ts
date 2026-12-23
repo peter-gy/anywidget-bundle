@@ -1,31 +1,46 @@
 import type { AnyModel } from "@anywidget/types";
 
-import type { AnyWidgetBundleAppModule, AnyWidgetBundleModel } from "./types";
+import type { AnyWidgetBundleAppModule } from "./types";
 
+import { abortError, isAbortError, untilAborted } from "./abort";
 import { createModuleLoader, type ModuleLoaderOptions } from "./module-loader";
-import { createModuleReader, type ModuleReaderOptions } from "./protocol";
+import { createModuleTransport } from "./module-transport";
+import { createModuleReader } from "./protocol";
+import { bundleGraphs, type BundleGraph } from "./registry";
 import { isAppDefinition } from "./guards";
 
-type AnyWidgetBundleLoaderOptions = ModuleLoaderOptions & ModuleReaderOptions;
-
-type BundleState = {
-  signal: AbortSignal;
-  load(path: string): Promise<object>;
+export type AnyWidgetBundleReference = {
+  /** Digest of the bootstrap and every module. Equal ids share one graph. */
+  id: string;
+  app: string;
+  /** Static dependencies of the app, requested together with it. */
+  preload: readonly string[];
 };
-
-// One model owns one reader and module graph. Sharing preserves ESM identity
-// across its views, and the model signal owns transport and URL cleanup.
-const states = new WeakMap<AnyWidgetBundleModel, BundleState>();
 
 export async function loadAnyWidgetBundleApp<ModelState extends Record<string, unknown>>(
   model: AnyModel<ModelState>,
-  path: string,
+  bundle: AnyWidgetBundleReference,
   signal: AbortSignal,
-  options: AnyWidgetBundleLoaderOptions = {},
+  options: ModuleLoaderOptions = {},
 ): Promise<AnyWidgetBundleAppModule<ModelState>> {
   if (signal.aborted) throw abortError();
-  const state = stateFor(model, signal, options);
-  const module = await state.load(path);
+  const graph = bundleGraphs().get(bundle.id) ?? createBundleGraph(bundle, options);
+  const detach = graph.attach(createModuleReader(model, signal));
+  signal.addEventListener("abort", detach, { once: true });
+  let module: object;
+
+  try {
+    module = await untilAborted(graph.app(), signal);
+  } catch (error) {
+    detach();
+
+    // The models that carried this load all left as this one attached.
+    if (isAbortError(error) && !signal.aborted) {
+      return loadAnyWidgetBundleApp(model, bundle, signal, options);
+    }
+
+    throw error;
+  }
 
   if (!("default" in module))
     throw new Error("Anywidget bundle app module must have a default export.");
@@ -38,40 +53,43 @@ export async function loadAnyWidgetBundleApp<ModelState extends Record<string, u
   return app;
 }
 
-function stateFor(
-  model: AnyWidgetBundleModel,
-  signal: AbortSignal,
-  options: AnyWidgetBundleLoaderOptions,
-): BundleState {
-  const existing = states.get(model);
+// A graph outlives its models. The browser never unloads evaluated modules, so
+// dropping one would leak a copy each time a cell runs again.
+function createBundleGraph(
+  bundle: AnyWidgetBundleReference,
+  options: ModuleLoaderOptions,
+): BundleGraph {
+  const graphs = bundleGraphs();
+  const transport = createModuleTransport();
+  const loader = createModuleLoader(bundle.id, transport.read, options);
+  let app: Promise<object> | undefined;
 
-  if (existing && !existing.signal.aborted) return existing;
-  const reader = createModuleReader(model, signal, options);
-  const loader = createModuleLoader(reader, signal, options);
-  const state: BundleState = { signal, load: (path) => loader.import(path) };
-  states.set(model, state);
-  signal.addEventListener(
-    "abort",
-    () => {
-      reader.dispose();
+  const loadApp = async () => {
+    try {
+      return await loader.import(bundle.app, bundle.preload);
+    } catch (error) {
+      // No model uses a graph whose app failed. The next model starts over.
+      if (graphs.get(bundle.id) === graph) graphs.delete(bundle.id);
       loader.dispose();
+      throw error;
+    }
+  };
 
-      if (states.get(model) === state) states.delete(model);
-    },
-    { once: true },
-  );
+  const graph: BundleGraph = {
+    app: () => (app ??= loadApp()),
+    attach: transport.attach,
+    import: loader.import,
+  };
 
-  return state;
+  graphs.set(bundle.id, graph);
+
+  return graph;
 }
 
 function isAppModule<ModelState extends Record<string, unknown>>(
   value: unknown,
 ): value is AnyWidgetBundleAppModule<ModelState> {
   return typeof value === "function" || isAppDefinition<ModelState>(value);
-}
-
-function abortError(): DOMException {
-  return new DOMException("Anywidget bundle module request aborted", "AbortError");
 }
 
 export type { AnyWidgetBundleApp, AnyWidgetBundleAppModule } from "./types";

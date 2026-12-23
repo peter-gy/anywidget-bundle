@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 
 import { createModuleReader } from "../src/protocol";
 import { respondingModel, sourceBuffer } from "./testing";
@@ -23,8 +23,8 @@ describe("bundle module protocol", () => {
     const reader = createModuleReader(backend.model, controller.signal);
 
     const [first, second] = await Promise.all([
-      reader.read("chunks/first.js"),
-      reader.read("chunks/second.js"),
+      reader.read("chunks/first.js", new AbortController().signal),
+      reader.read("chunks/second.js", new AbortController().signal),
     ]);
 
     expect(first).toBe("first");
@@ -43,7 +43,9 @@ describe("bundle module protocol", () => {
       const backend = respondingModel(new Map([["chunks/app.js", "source"]]));
       const reader = createModuleReader(backend.model, trackedController().signal);
 
-      await expect(reader.read("chunks/app.js")).resolves.toBe("source");
+      await expect(reader.read("chunks/app.js", new AbortController().signal)).resolves.toBe(
+        "source",
+      );
       expect(backend.requested).toEqual(["chunks/app.js"]);
     } finally {
       if (descriptor) Object.defineProperty(globalThis.crypto, "randomUUID", descriptor);
@@ -55,7 +57,7 @@ describe("bundle module protocol", () => {
     const backend = respondingModel(new Map([["chunks/app.js", "source"]]), { respond: false });
     const controller = trackedController();
     const reader = createModuleReader(backend.model, controller.signal);
-    const pending = reader.read("chunks/app.js");
+    const pending = reader.read("chunks/app.js", new AbortController().signal);
 
     controller.abort();
 
@@ -75,14 +77,18 @@ describe("bundle module protocol", () => {
 
     const reader = createModuleReader(backend.model, trackedController().signal);
 
-    await expect(reader.read("chunks/app.js")).rejects.toMatchObject({ code: "read_failed" });
+    await expect(reader.read("chunks/app.js", new AbortController().signal)).rejects.toMatchObject({
+      code: "read_failed",
+    });
   });
 
   test("rejects responses without one binary source buffer", async () => {
     const backend = respondingModel(new Map([["chunks/app.js", "source"]]), { buffers: [] });
     const reader = createModuleReader(backend.model, trackedController().signal);
 
-    await expect(reader.read("chunks/app.js")).rejects.toMatchObject({ code: "invalid_response" });
+    await expect(reader.read("chunks/app.js", new AbortController().signal)).rejects.toMatchObject({
+      code: "invalid_response",
+    });
   });
 
   test("rejects responses with multiple binary source buffers", async () => {
@@ -92,7 +98,9 @@ describe("bundle module protocol", () => {
 
     const reader = createModuleReader(backend.model, trackedController().signal);
 
-    await expect(reader.read("chunks/app.js")).rejects.toMatchObject({ code: "invalid_response" });
+    await expect(reader.read("chunks/app.js", new AbortController().signal)).rejects.toMatchObject({
+      code: "invalid_response",
+    });
   });
 
   test("rejects module source that is not valid UTF-8", async () => {
@@ -110,7 +118,9 @@ describe("bundle module protocol", () => {
 
     const reader = createModuleReader(backend.model, trackedController().signal);
 
-    await expect(reader.read("chunks/app.js")).rejects.toMatchObject({ code: "invalid_source" });
+    await expect(reader.read("chunks/app.js", new AbortController().signal)).rejects.toMatchObject({
+      code: "invalid_source",
+    });
   });
 
   test("rejects responses for another module path", async () => {
@@ -120,28 +130,42 @@ describe("bundle module protocol", () => {
 
     const reader = createModuleReader(backend.model, trackedController().signal);
 
-    await expect(reader.read("chunks/app.js")).rejects.toMatchObject({ code: "path_mismatch" });
+    await expect(reader.read("chunks/app.js", new AbortController().signal)).rejects.toMatchObject({
+      code: "path_mismatch",
+    });
   });
 
-  test("times out missing responses", async () => {
-    vi.useFakeTimers();
+  test("withdraws one read without disturbing another", async () => {
+    const backend = respondingModel(new Map([["chunks/app.js", "source"]]));
+    const reader = createModuleReader(backend.model, trackedController().signal);
+    const withdrawal = new AbortController();
+    const withdrawn = reader.read("chunks/app.js", withdrawal.signal);
+    const kept = reader.read("chunks/app.js", new AbortController().signal);
 
-    try {
-      const backend = respondingModel(new Map(), { respond: false });
+    withdrawal.abort();
 
-      const reader = createModuleReader(backend.model, trackedController().signal, {
-        timeoutMs: 25,
-      });
+    await expect(withdrawn).rejects.toMatchObject({ name: "AbortError" });
+    await expect(kept).resolves.toBe("source");
+  });
 
-      const timedOut = expect(reader.read("chunks/app.js")).rejects.toMatchObject({
-        code: "timeout",
-      });
+  test("reports a channel that refuses to send", async () => {
+    const backend = respondingModel(new Map());
+    const cause = new Error("Cannot send");
 
-      await vi.advanceTimersByTimeAsync(25);
-      await timedOut;
-    } finally {
-      vi.useRealTimers();
-    }
+    const reader = createModuleReader(
+      {
+        ...backend.model,
+        send() {
+          throw cause;
+        },
+      },
+      trackedController().signal,
+    );
+
+    await expect(reader.read("chunks/app.js", new AbortController().signal)).rejects.toMatchObject({
+      code: "send_failed",
+      cause,
+    });
   });
 });
 

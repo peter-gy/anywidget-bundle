@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import hashlib
 import json
 import os
 import pathlib
 import re
 import stat
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeGuard
 from urllib.parse import urlsplit
 
 import anywidget
@@ -18,12 +19,14 @@ import traitlets
 
 _DEFAULT_DEV_ENTRY = "/@anywidget-bundle/entry"
 _MANIFEST_FILE = "anywidget.json"
-# Version checks use exact integer types because bool compares equal to 1.
-_PROTOCOL_VERSION = 1
+_MANIFEST_VERSION = 2
+_PROTOCOL_VERSION = 2
+_STATUS_VERSION = 1
 _REQUEST_TYPE = "anywidget-bundle:request"
 _RESPONSE_TYPE = "anywidget-bundle:response"
 _JAVASCRIPT_EXTENSIONS = frozenset({".js", ".mjs"})
 _STYLE_EXTENSIONS = frozenset({".css"})
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _PORTABLE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _DEV_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._@-]+")
 _RESERVED_FILENAMES = frozenset(
@@ -47,15 +50,17 @@ class BundleModuleError(RuntimeError):
 
 @dataclasses.dataclass(frozen=True)
 class _BundleManifest:
+    id: str
     entry: str
     style: str | None
     app: str
-    modules: tuple[str, ...]
+    # Maps each path Python may serve to the digest of its source.
+    modules: Mapping[str, str]
 
 
 @dataclasses.dataclass(frozen=True, init=False)
 class Bundle:
-    """Resolve assets from a version 1 ``anywidget.json`` manifest.
+    """Resolve assets from a version 2 ``anywidget.json`` manifest.
 
     ``static_dir`` is resolved when the bundle is created, so later working
     directory changes do not affect artifact lookup. ``dev_server_env`` names
@@ -85,23 +90,37 @@ class Bundle:
     def anywidget_assets(self) -> tuple[str | pathlib.Path, str | pathlib.Path]:
         """Return the anywidget ESM and CSS assets for this bundle."""
 
+        esm, css, _ = self._resolve_assets()
+        return esm, css
+
+    def _resolve_assets(
+        self,
+    ) -> tuple[str | pathlib.Path, str | pathlib.Path, _BundleManifest | None]:
         dev_server = self._dev_server()
         if dev_server is not None:
             # Vite owns the app graph and imported styles during development.
-            return f"{dev_server}{self.dev_entry}?anywidget", ""
+            return f"{dev_server}{self.dev_entry}?anywidget", "", None
 
-        # The built path gives anywidget the bootstrap and stylesheet. Validate
-        # the complete graph before a model can request any of its modules.
-        self.validate()
-        manifest = self._manifest
-        entry = self._artifact_path(manifest.entry)
+        manifest = self._read_manifest()
+        self._check_artifacts(manifest)
         style = self._artifact_path(manifest.style) if manifest.style is not None else ""
-        return entry, style
+        return self._artifact_path(manifest.entry), style, manifest
 
     def validate(self) -> None:
-        """Validate that every artifact named by the manifest is a regular file."""
+        """Validate that the artifacts on disk are the ones the manifest describes."""
 
-        manifest = self._manifest
+        manifest = self._read_manifest()
+        self._check_artifacts(manifest)
+        for module_path in manifest.modules:
+            try:
+                self._read_module(manifest, module_path)
+            except BundleModuleError as error:
+                raise BundleArtifactError(
+                    f"anywidget bundle artifact is invalid: {module_path}. {error}"
+                ) from error
+
+    def _check_artifacts(self, manifest: _BundleManifest) -> None:
+        # Check the complete graph before a model can request any of its modules.
         artifact_paths = [manifest.entry, *manifest.modules]
         if manifest.style is not None:
             artifact_paths.append(manifest.style)
@@ -123,12 +142,20 @@ class Bundle:
                     f"anywidget bundle artifact must be a regular file: {relative_path}"
                 )
 
+        # The bootstrap names the page-wide graph by this id. An entry from
+        # another build would load these modules under the wrong identity.
+        if manifest.id not in _asset_text(self._artifact_path(manifest.entry)):
+            raise BundleArtifactError(
+                f"anywidget bundle entry {manifest.entry} belongs to another build than "
+                f"{_MANIFEST_FILE}. Build the frontend again."
+            )
+
     def read_style(self) -> str:
         """Return stylesheet source, or an empty string in CSS-free and development modes."""
 
         if self._dev_server() is not None:
             return ""
-        style = self._manifest.style
+        style = self._read_manifest().style
         if style is None:
             return ""
         return _asset_text(self._artifact_path(style))
@@ -136,52 +163,76 @@ class Bundle:
     def read_module(self, module_path: object) -> str:
         """Read an exact JavaScript module listed by the bundle manifest."""
 
-        if not isinstance(module_path, str) or not _is_javascript_path(module_path):
-            raise BundleModuleError(
-                "invalid_path",
-                "Requested module is not part of this bundle.",
-            )
-        if module_path not in self._manifest.modules:
-            raise BundleModuleError(
-                "invalid_path",
-                "Requested module is not part of this bundle.",
-            )
-
         try:
-            module = self._artifact_path(module_path)
-        except BundleArtifactError as error:
-            raise BundleModuleError(
-                "invalid_path",
-                "Requested module is not part of this bundle.",
-            ) from error
-
-        try:
-            return module.read_text(encoding="utf-8")
-        except FileNotFoundError as error:
-            raise BundleModuleError(
-                "not_found",
-                "Requested bundle module was not found.",
-            ) from error
-        except (OSError, UnicodeError) as error:
+            return self._read_module(self._read_manifest(), module_path).decode("utf-8")
+        except UnicodeError as error:
             raise BundleModuleError(
                 "read_failed",
                 "Requested bundle module could not be read.",
             ) from error
 
-    # Parse and validate the manifest once so every module request uses one
-    # stable allowlist.
-    @functools.cached_property
-    def _manifest(self) -> _BundleManifest:
+    def _read_module(self, manifest: _BundleManifest, module_path: object) -> bytes:
+        """Read a module and verify that it is the one the manifest describes."""
+
+        if not isinstance(module_path, str) or module_path not in manifest.modules:
+            raise BundleModuleError(
+                "invalid_path",
+                "Requested module is not part of this bundle.",
+            )
+
+        try:
+            source = self._artifact_path(module_path).read_bytes()
+        except BundleArtifactError as error:
+            raise BundleModuleError(
+                "invalid_path",
+                "Requested module is not part of this bundle.",
+            ) from error
+        except FileNotFoundError as error:
+            self._raise_if_replaced(manifest)
+            raise BundleModuleError(
+                "not_found",
+                "Requested bundle module was not found.",
+            ) from error
+        except OSError as error:
+            raise BundleModuleError(
+                "read_failed",
+                "Requested bundle module could not be read.",
+            ) from error
+
+        # The page shares this source between models by bundle id, so a file from
+        # another build must never be served under it.
+        if hashlib.sha256(source).hexdigest() != manifest.modules[module_path]:
+            self._raise_if_replaced(manifest)
+            raise BundleModuleError(
+                "digest_mismatch",
+                f"Requested bundle module does not match its digest in {_MANIFEST_FILE}.",
+            )
+        return source
+
+    def _raise_if_replaced(self, manifest: _BundleManifest) -> None:
+        try:
+            current = self._read_manifest()
+        except BundleArtifactError:
+            return
+        if current.id != manifest.id:
+            raise BundleModuleError(
+                "bundle_replaced",
+                f"This widget was created from bundle {manifest.id[:12]}, and its files now "
+                f"hold bundle {current.id[:12]}. Create the widget again to use the new build.",
+            )
+
+    def _read_manifest(self) -> _BundleManifest:
+        """Parse the manifest that is on disk now."""
+
         manifest_path = self._artifact_path(_MANIFEST_FILE)
         try:
-            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+            return _load_manifest(manifest_path.read_text(encoding="utf-8"))
         except FileNotFoundError as error:
             raise BundleArtifactError("anywidget bundle manifest is missing") from error
         except json.JSONDecodeError as error:
             raise BundleArtifactError("anywidget bundle manifest is not valid JSON") from error
         except (OSError, UnicodeError) as error:
             raise BundleArtifactError("anywidget bundle manifest could not be read") from error
-        return _parse_manifest(raw)
 
     def _artifact_path(self, relative_path: str) -> pathlib.Path:
         candidate = self.static_dir.joinpath(*pathlib.PurePosixPath(relative_path).parts)
@@ -233,7 +284,9 @@ class BundledWidget(anywidget.AnyWidget):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # AnyWidget snapshots instance-level _esm and _css when it creates their
         # synchronized traits, so materialize file paths before its initializer.
-        esm, css = self.bundle.anywidget_assets()
+        # A rebuild can replace the files while the kernel runs, so keep the
+        # manifest that belongs to this widget's bootstrap.
+        esm, css, self._bundle_manifest = self.bundle._resolve_assets()
         self._esm = _asset_text(esm)
         self._css = _asset_text(css) if self.include_bundle_css else ""
         super().__init__(*args, **kwargs)
@@ -250,7 +303,7 @@ class BundledWidget(anywidget.AnyWidget):
         if not isinstance(content, Mapping):
             return
         if content.get("type") == "anywidget-bundle:status":
-            if type(content.get("version")) is not int or content.get("version") != 1:
+            if not _is_version(content.get("version"), _STATUS_VERSION):
                 return
             state = content.get("state")
             if state not in ("loading", "ready", "error", "disposed"):
@@ -282,40 +335,65 @@ class BundledWidget(anywidget.AnyWidget):
             "type": _RESPONSE_TYPE,
             "version": _PROTOCOL_VERSION,
             "id": request_id if isinstance(request_id, str) else "",
-            "path": module_path if isinstance(module_path, str) else "",
+            "path": module_path if isinstance(module_path, str) else None,
         }
 
-        if type(content.get("version")) is not int or content.get("version") != _PROTOCOL_VERSION:
+        if not _is_version(content.get("version"), _PROTOCOL_VERSION):
             response["error"] = {
                 "code": "unsupported_version",
-                "message": "Bundle module protocol version must be 1.",
+                "message": f"Bundle module protocol version must be {_PROTOCOL_VERSION}.",
             }
             self.send(response)
             return
-        if not isinstance(request_id, str) or not request_id or not isinstance(module_path, str):
+        if (
+            not isinstance(request_id, str)
+            or not request_id
+            or not (module_path is None or isinstance(module_path, str))
+        ):
             response["error"] = {
                 "code": "invalid_request",
-                "message": "Bundle module request requires string id and path fields.",
+                "message": "Bundle module request requires a string id and a string or null path.",
             }
+            self.send(response)
+            return
+        if module_path is None:
+            # The browser asks whether this kernel still answers.
             self.send(response)
             return
 
         try:
-            source = self.bundle.read_module(module_path)
+            if self._bundle_manifest is None:
+                raise BundleModuleError(
+                    "invalid_path",
+                    "Requested module is not part of this bundle.",
+                )
+            source = self.bundle._read_module(self._bundle_manifest, module_path)
         except BundleModuleError as error:
             response["error"] = {"code": error.code, "message": str(error)}
             self.send(response)
             return
         # Keep source outside synchronized state and JSON by sending one binary
         # comm buffer.
-        self.send(response, buffers=[source.encode("utf-8")])
+        self.send(response, buffers=[source])
+
+
+# Widgets of one build share the parsed manifest.
+@functools.lru_cache(maxsize=8)
+def _load_manifest(text: str) -> _BundleManifest:
+    return _parse_manifest(json.loads(text))
 
 
 def _parse_manifest(raw: object) -> _BundleManifest:
     if not isinstance(raw, Mapping):
         raise BundleArtifactError("anywidget bundle manifest must be an object")
-    if type(raw.get("version")) is not int or raw.get("version") != 1:
-        raise BundleArtifactError("anywidget bundle manifest version must be 1")
+    if not _is_version(raw.get("version"), _MANIFEST_VERSION):
+        raise BundleArtifactError(
+            f"anywidget bundle manifest version must be {_MANIFEST_VERSION}. Build the frontend "
+            "with the npm anywidget-bundle version that matches this Python package."
+        )
+    bundle_id = raw.get("id")
+    if not _is_sha256(bundle_id):
+        raise BundleArtifactError("anywidget bundle manifest id must be a SHA-256 digest")
     entry = raw.get("entry")
     if not isinstance(entry, str) or not _is_javascript_path(entry):
         raise BundleArtifactError(
@@ -343,40 +421,39 @@ def _parse_manifest(raw: object) -> _BundleManifest:
         )
 
     modules = raw.get("modules")
-    if not isinstance(modules, list):
-        raise BundleArtifactError(
-            "anywidget bundle manifest modules must be unique JavaScript paths"
-        )
-    module_paths: list[str] = []
-    for module_path in modules:
-        if not isinstance(module_path, str) or not _is_javascript_path(module_path):
-            raise BundleArtifactError(
-                "anywidget bundle manifest modules must be unique JavaScript paths"
-            )
-        module_paths.append(module_path)
-    # anywidget evaluates entry directly. The runtime requests app and split
-    # chunks through modules, which is the transport allowlist.
-    if (
-        not module_paths
-        or len(module_paths) != len(set(module_paths))
-        or app not in module_paths
-        or entry in module_paths
+    if not isinstance(modules, Mapping) or not all(
+        _is_javascript_path(path) and _is_sha256(digest) for path, digest in modules.items()
     ):
         raise BundleArtifactError(
-            "anywidget bundle manifest modules must contain unique JavaScript paths, "
-            "include app, and exclude entry"
+            "anywidget bundle manifest modules must map JavaScript paths to SHA-256 digests"
         )
-    artifact_paths = [_MANIFEST_FILE, entry, *module_paths]
+    # anywidget evaluates entry directly. The runtime requests app and split
+    # chunks through modules, which is the transport allowlist.
+    if app not in modules or entry in modules:
+        raise BundleArtifactError(
+            "anywidget bundle manifest modules must include app and exclude entry"
+        )
+    artifact_paths = [_MANIFEST_FILE, entry, *modules]
     if manifest_style is not None:
         artifact_paths.append(manifest_style)
     if _artifact_paths_conflict(artifact_paths):
         raise BundleArtifactError("anywidget bundle manifest artifact paths must not collide")
     return _BundleManifest(
+        id=bundle_id,
         entry=entry,
         style=manifest_style,
         app=app,
-        modules=tuple(module_paths),
+        modules=modules,
     )
+
+
+def _is_version(value: object, expected: int) -> bool:
+    # bool compares equal to 1, so check the exact integer type.
+    return type(value) is int and value == expected
+
+
+def _is_sha256(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
 def _is_javascript_path(value: str) -> bool:
